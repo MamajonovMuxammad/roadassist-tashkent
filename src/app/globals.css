@@ -394,3 +394,153 @@ button:active:not(:disabled) {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+.tap-scale:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* Center Yandex-Go Pin */
+.center-pin-wrap {
+  position: absolute;
+  top: 44%;
+  left: 50%;
+  transform: translate(-50%, -100%);
+  z-index: 420;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transition: transform 180ms var(--ease-spring);
+}
+.center-pin-wrap.lifting {
+  transform: translate(-50%, calc(-100% - 10px));
+}
+.pin-pill {
+  background: #111318;
+  color: #FFFFFF;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 5px 11px;
+  border-radius: 9999px;
+  white-space: nowrap;
+  margin-bottom: 6px;
+  box-shadow: 0 6px 16px rgba(17, 19, 24, 0.28);
+}
+.pin-head {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 3px solid #FFFFFF;
+  box-shadow: 0 6px 16px rgba(17, 19, 24, 0.3);
+}
+.pin-stem {
+  width: 3px;
+  height: 12px;
+  background: #111318;
+  border-radius: 999px;
+  margin-top: -2px;
+}
+.pin-shadow {
+  width: 14px;
+  height: 5px;
+  border-radius: 9999px;
+  background: rgba(17, 19, 24, 0.28);
+  margin-top: 1px;
+}
+
+/* STO Pills & Dots */
+.sto-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #FFFFFF;
+  border: 1.5px solid rgba(159, 18, 57, 0.34);
+  border-radius: 9999px;
+  padding: 2px 7px 2px 3px;
+  box-shadow: 0 4px 12px rgba(17, 19, 24, 0.16);
+  font-family: var(--font-mono), monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #111318;
+  white-space: nowrap;
+}
+.sto-pill-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #9F1239;
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sto-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #9F1239;
+  border: 2.5px solid #FFFFFF;
+  box-shadow: 0 2px 8px rgba(159, 18, 57, 0.45);
+}
+
+/* Apple iOS Switch (label + checkbox) */
+.ios-switch {
+  position: relative;
+  display: inline-block;
+  width: 51px;
+  height: 31px;
+  cursor: pointer;
+}
+.ios-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.ios-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: #E2E5EB;
+  transition: background-color 220ms var(--ease-spring);
+}
+.ios-slider::before {
+  content: '';
+  position: absolute;
+  width: 27px;
+  height: 27px;
+  left: 2px;
+  top: 2px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15), 0 1px 1px rgba(0, 0, 0, 0.06);
+  transition: transform 240ms var(--ease-spring);
+}
+.ios-switch input:checked + .ios-slider {
+  background: #9F1239;
+}
+.ios-switch input:checked + .ios-slider::before {
+  transform: translateX(20px);
+}
+
+/* Star Animations */
+.star-btn.is-lit {
+  background: #FFFBEB;
+  border-color: #F59E0B;
+}
+.star-btn.just-lit {
+  animation: starPopAnim 380ms var(--ease-bounce);
+}
+.star-btn.just-unlit {
+  animation: starUnpopAnim 260ms ease-out;
+}
+@keyframes starUnpopAnim {
+  0% { transform: scale(1.1); }
+  50% { transform: scale(0.82); }
+  100% { transform: scale(1); }
+}
