@@ -17,7 +17,12 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { RAUser, UserRole } from '@/lib/types';
-import { SERVICES } from '@/lib/constants';
+import {
+  DEMO_DRIVER_PHONE,
+  DEMO_MASTER_ID,
+  DEMO_MASTER_PHONE,
+  SERVICES,
+} from '@/lib/constants';
 
 interface AuthScreenProps {
   onAuthenticated: (user: RAUser) => void;
@@ -248,23 +253,61 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
     setLoading(true);
     try {
       if (demoRole === 'master') {
-        const { data } = await supabase
-          .from('ra_users')
-          .select('*')
-          .eq('role', 'master')
-          .order('orders_count', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        if (data) {
-          onAuthenticated(data as RAUser);
-          return;
-        }
-      } else {
-        const demoPhone = '+998901002030';
         const { data: existing } = await supabase
           .from('ra_users')
           .select('*')
-          .eq('phone', demoPhone)
+          .or(`id.eq.${DEMO_MASTER_ID},phone.eq.${DEMO_MASTER_PHONE}`)
+          .limit(1)
+          .maybeSingle();
+
+        if (existing) {
+          // Put Demo Master immediately online so incoming demo orders show up right away
+          const { data: updated } = await supabase
+            .from('ra_users')
+            .update({ online: true })
+            .eq('id', existing.id)
+            .select('*')
+            .single();
+          onAuthenticated((updated || { ...existing, online: true }) as RAUser);
+          return;
+        }
+
+        const { data: createdMaster, error: cmErr } = await supabase
+          .from('ra_users')
+          .insert({
+            role: 'master',
+            full_name: 'Сардор Рахимов',
+            phone: DEMO_MASTER_PHONE,
+            password_hash: 'demo1234',
+            is_verified: false,
+            has_pass: false,
+            pro_subscribed: true,
+            payment_method: 'Payme',
+            services: ['tow', 'mechanic', 'electrician', 'battery', 'tire', 'fuel'],
+            specialization: 'Эвакуатор · Механик · Автоэлектрик',
+            provider_kind: 'tow',
+            vehicle: 'Hyundai HD78 Эвакуатор',
+            plate: '01 A 742 BA',
+            district: 'Чиланзар, Ташкент',
+            lat: 41.2995,
+            lng: 69.225,
+            online: true,
+            rating: 4.96,
+            rating_sum: 496,
+            orders_count: 100,
+            reviews: [],
+          })
+          .select('*')
+          .single();
+
+        if (cmErr) throw cmErr;
+        onAuthenticated(createdMaster as RAUser);
+        return;
+      } else {
+        const { data: existing } = await supabase
+          .from('ra_users')
+          .select('*')
+          .eq('phone', DEMO_DRIVER_PHONE)
           .maybeSingle();
 
         if (existing) {
@@ -277,10 +320,10 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
           .insert({
             role: 'driver',
             full_name: 'Азизбек Каримов',
-            phone: demoPhone,
+            phone: DEMO_DRIVER_PHONE,
             password_hash: 'demo1234',
             is_verified: true,
-            has_pass: false,
+            has_pass: true,
             pro_subscribed: false,
             payment_method: 'Payme',
             vehicle: 'Chevrolet Cobalt',
@@ -297,7 +340,6 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
         onAuthenticated(created as RAUser);
         return;
       }
-      setError('Демо-аккаунт не найден');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Ошибка быстрого входа');
     } finally {

@@ -42,10 +42,15 @@ import {
   approximateTashkentAddress,
   CAR_TAGS,
   computeEstimate,
+  DEMO_DRIVER_PHONE,
+  DEMO_MASTER_ID,
+  DEMO_MASTER_PHONE,
   DEST_PRESETS,
   fetchRoadRoute,
   formatUZS,
   getInitials,
+  haversineKm,
+  interpolateOrderDriving,
   LOCATION_PRESETS,
   PARTS_OPTIONS,
   PAYMENT_METHODS,
@@ -406,38 +411,158 @@ export default function RoadAssistApp() {
     };
   }, [currentUser?.id, currentUser?.role, showToast]);
 
+  // Smooth live OSRM route animation clock (ticks every 450ms when any order is en_route)
+  const [driveNowMs, setDriveNowMs] = useState<number>(() => Date.now());
+  const [switchingDemo, setSwitchingDemo] = useState(false);
+
+  const hasEnRouteOrder = useMemo(
+    () => orders.some((o) => o.status === 'en_route' && Boolean(o.en_route_ts)),
+    [orders]
+  );
+
+  useEffect(() => {
+    if (!hasEnRouteOrder) return;
+    setDriveNowMs(Date.now());
+    const t = setInterval(() => setDriveNowMs(Date.now()), 450);
+    return () => clearInterval(t);
+  }, [hasEnRouteOrder]);
+
+  // Also keep orders fresh with a gentle 3s sync fallback so 2-phone demos never miss a status transition
+  useEffect(() => {
+    if (!currentUser) return;
+    const t = setInterval(async () => {
+      const { data } = await supabase
+        .from('ra_orders')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(40);
+      if (data) setOrders(data as RAOrder[]);
+    }, 3000);
+    return () => clearInterval(t);
+  }, [currentUser?.id]);
+
+  const isDemoAccount = Boolean(
+    currentUser &&
+      (currentUser.phone === DEMO_DRIVER_PHONE ||
+        currentUser.id === DEMO_MASTER_ID ||
+        currentUser.phone === DEMO_MASTER_PHONE)
+  );
+
+  const handleSwitchDemoRole = useCallback(
+    async (targetRole: 'driver' | 'master', targetMasterTab?: 'active' | 'feed' | 'scheduled') => {
+      if (!currentUser || switchingDemo) return;
+      if (currentUser.role === targetRole) {
+        if (targetRole === 'master' && targetMasterTab) setMasterTab(targetMasterTab);
+        return;
+      }
+      setSwitchingDemo(true);
+      try {
+        if (targetRole === 'master') {
+          const { data: existing } = await supabase
+            .from('ra_users')
+            .select('*')
+            .or(`id.eq.${DEMO_MASTER_ID},phone.eq.${DEMO_MASTER_PHONE}`)
+            .limit(1)
+            .maybeSingle();
+          if (existing) {
+            const { data: updated } = await supabase
+              .from('ra_users')
+              .update({ online: true })
+              .eq('id', existing.id)
+              .select('*')
+              .single();
+            const masterUser = (updated || { ...existing, online: true }) as RAUser;
+            localStorage.setItem(SESSION_KEY, masterUser.id);
+            setCurrentUser(masterUser);
+            setDrawerOpen(false);
+            setSelectedSto(null);
+            if (targetMasterTab) {
+              setMasterTab(targetMasterTab);
+            } else {
+              const hasSearchingUrgent = orders.some((o) => o.status === 'searching' && !o.is_scheduled);
+              const hasSearchingSched = orders.some((o) => o.status === 'searching' && o.is_scheduled);
+              const hasActiveMine = orders.some(
+                (o) => o.master_id === masterUser.id && ['accepted', 'en_route', 'arrived'].includes(o.status)
+              );
+              setMasterTab(
+                hasActiveMine ? 'active' : hasSearchingUrgent ? 'feed' : hasSearchingSched ? 'scheduled' : 'feed'
+              );
+            }
+            showToast(`Демо-режим: Мастер (${masterUser.full_name})`);
+          }
+        } else {
+          const { data: drv } = await supabase
+            .from('ra_users')
+            .select('*')
+            .eq('phone', DEMO_DRIVER_PHONE)
+            .maybeSingle();
+          if (drv) {
+            const driverUser = drv as RAUser;
+            localStorage.setItem(SESSION_KEY, driverUser.id);
+            setCurrentUser(driverUser);
+            setDrawerOpen(false);
+            setSelectedSto(null);
+            // Automatically jump driver right onto their active or just-completed order!
+            const latestMine = orders.find(
+              (o) =>
+                o.driver_id === driverUser.id &&
+                (['searching', 'scheduled', 'accepted', 'en_route', 'arrived'].includes(o.status) ||
+                  (o.status === 'completed' && !o.rating))
+            );
+            if (latestMine) {
+              setTrackedOrderId(latestMine.id);
+              setDriverScreen(latestMine.status === 'completed' ? 'completed' : 'tracking');
+            } else {
+              setDriverScreen('home');
+            }
+            showToast(`Демо-режим: Водитель (${driverUser.full_name})`);
+          }
+        }
+      } finally {
+        setSwitchingDemo(false);
+      }
+    },
+    [currentUser, orders, showToast, switchingDemo]
+  );
+
   // Derived Driver active order (urgent takes priority; scheduled only shows if not dismissed)
   const driverActiveOrder = useMemo(() => {
     if (!currentUser || currentUser.role !== 'driver') return null;
+    let chosen: RAOrder | null = null;
     if (trackedOrderId) {
       const found = orders.find((o) => o.id === trackedOrderId);
-      if (found && !['cancelled'].includes(found.status)) return found;
+      if (found && !['cancelled'].includes(found.status)) chosen = found;
     }
-    const urgent = orders.find(
-      (o) =>
-        o.driver_id === currentUser.id &&
-        !o.is_scheduled &&
-        ['searching', 'accepted', 'en_route', 'arrived'].includes(o.status)
-    );
-    if (urgent) return urgent;
-
-    const scheduledActive = orders.find(
-      (o) =>
-        o.driver_id === currentUser.id &&
-        o.is_scheduled &&
-        ['en_route', 'arrived'].includes(o.status)
-    );
-    if (scheduledActive) return scheduledActive;
-
-    const undismissedScheduled = orders.find(
-      (o) =>
-        o.driver_id === currentUser.id &&
-        o.is_scheduled &&
-        ['searching', 'scheduled'].includes(o.status) &&
-        !dismissedScheduledIds.includes(o.id)
-    );
-    return undismissedScheduled || null;
-  }, [currentUser, orders, trackedOrderId, dismissedScheduledIds]);
+    if (!chosen) {
+      chosen =
+        orders.find(
+          (o) =>
+            o.driver_id === currentUser.id &&
+            !o.is_scheduled &&
+            ['searching', 'accepted', 'en_route', 'arrived'].includes(o.status)
+        ) || null;
+    }
+    if (!chosen) {
+      chosen =
+        orders.find(
+          (o) =>
+            o.driver_id === currentUser.id &&
+            o.is_scheduled &&
+            ['en_route', 'arrived'].includes(o.status)
+        ) || null;
+    }
+    if (!chosen) {
+      chosen =
+        orders.find(
+          (o) =>
+            o.driver_id === currentUser.id &&
+            o.is_scheduled &&
+            ['searching', 'scheduled'].includes(o.status) &&
+            !dismissedScheduledIds.includes(o.id)
+        ) || null;
+    }
+    return chosen ? interpolateOrderDriving(chosen, driveNowMs) : null;
+  }, [currentUser, orders, trackedOrderId, dismissedScheduledIds, driveNowMs]);
 
   // Automatically open polite review modal when Driver's order completes!
   useEffect(() => {
@@ -487,13 +612,27 @@ export default function RoadAssistApp() {
   }, [currentUser, orders]);
 
   const masterSelectedOrder = useMemo(() => {
+    let chosen: RAOrder | null = null;
     if (masterTab === 'active') {
-      return masterActiveOrders[Math.min(masterActiveIdx, Math.max(0, masterActiveOrders.length - 1))] || null;
+      chosen = masterActiveOrders[Math.min(masterActiveIdx, Math.max(0, masterActiveOrders.length - 1))] || null;
+    } else if (masterTab === 'feed') {
+      chosen = masterUrgentFeed[0] || null;
+    } else if (masterTab === 'scheduled') {
+      chosen = masterScheduledOrders[0] || null;
     }
-    if (masterTab === 'feed') return masterUrgentFeed[0] || null;
-    if (masterTab === 'scheduled') return masterScheduledOrders[0] || null;
-    return null;
-  }, [masterTab, masterActiveOrders, masterActiveIdx, masterUrgentFeed, masterScheduledOrders]);
+    return chosen ? interpolateOrderDriving(chosen, driveNowMs) : null;
+  }, [masterTab, masterActiveOrders, masterActiveIdx, masterUrgentFeed, masterScheduledOrders, driveNowMs]);
+
+  const masterPendingBadgeCount = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status === 'searching' ||
+          ((o.master_id === DEMO_MASTER_ID || o.master_id === currentUser?.id) &&
+            ['accepted', 'en_route', 'arrived'].includes(o.status))
+      ).length,
+    [orders, currentUser?.id]
+  );
 
   // Estimate for Driver booking
   const estimate = useMemo(
@@ -520,6 +659,7 @@ export default function RoadAssistApp() {
     setCarModel(user.vehicle || CAR_TAGS[0].model);
     setCarPlate(user.plate || CAR_TAGS[0].plate);
     setPaymentMethod(user.payment_method || 'Payme');
+    if (user.role === 'master') setMasterTab('feed');
     showToast(`Добро пожаловать, ${user.full_name}`);
   };
 
@@ -686,6 +826,16 @@ export default function RoadAssistApp() {
   };
 
   // Master actions
+  const resolveMasterDispatchCoords = (order: RAOrder): [number, number] => {
+    if (!currentUser) return [order.lat + 0.015, order.lng - 0.014];
+    const dist = haversineKm(currentUser.lat, currentUser.lng, order.lat, order.lng);
+    // Keep Demo Master dispatch ~2.1 km from pickup so the OSRM animation is always crisp inside Tashkent
+    if (isDemoAccount && (dist > 6.5 || dist < 0.45)) {
+      return [Number((order.lat + 0.015).toFixed(6)), Number((order.lng - 0.014).toFixed(6))];
+    }
+    return [currentUser.lat, currentUser.lng];
+  };
+
   const handleMasterAcceptOrder = async (order: RAOrder) => {
     if (!currentUser) return;
     if (!order.is_scheduled && masterActiveOrders.length >= 3) {
@@ -693,7 +843,10 @@ export default function RoadAssistApp() {
       return;
     }
 
-    const routePts = await fetchRoadRoute(currentUser.lat, currentUser.lng, order.lat, order.lng);
+    const [startLat, startLng] = resolveMasterDispatchCoords(order);
+    const routePts = await fetchRoadRoute(startLat, startLng, order.lat, order.lng);
+    const dispatchDistKm = Number(Math.max(0.8, haversineKm(startLat, startLng, order.lat, order.lng) * 1.25).toFixed(1));
+    const dispatchEta = Math.max(4, Math.round(dispatchDistKm / 0.42 + 2));
     // CRITICAL FIX: Scheduled order transitions to 'scheduled' (stays in Брони, NOT active urgent В работе!)
     const nextStatus = order.is_scheduled ? 'scheduled' : 'accepted';
 
@@ -712,8 +865,12 @@ export default function RoadAssistApp() {
           orders_count: currentUser.orders_count,
           specialization: currentUser.specialization,
         },
-        provider_lat: currentUser.lat,
-        provider_lng: currentUser.lng,
+        provider_lat: startLat,
+        provider_lng: startLng,
+        eta_min: dispatchEta,
+        initial_eta_min: dispatchEta,
+        initial_distance_km: dispatchDistKm,
+        remaining_distance_km: dispatchDistKm,
         route_points: routePts,
         remaining_route_points: routePts,
       })
@@ -725,6 +882,22 @@ export default function RoadAssistApp() {
       showToast('Заказ уже принят другим мастером');
       return;
     }
+
+    const updatedOrder = data as RAOrder;
+    setOrders((prev) => prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o)));
+
+    // Auto welcome message in order chat so live demo feels crisp and alive
+    void supabase.from('ra_messages').insert({
+      channel_type: 'order',
+      channel_id: order.id,
+      sender_id: currentUser.id,
+      sender_role: 'master',
+      sender_name: currentUser.full_name,
+      text: order.is_scheduled
+        ? `Ассалому алайкум! Подтвердил вашу бронь на ${order.scheduled_date} в ${order.scheduled_time}.`
+        : `Ассалому алайкум! Заказ принял, готовлюсь к выезду (${currentUser.vehicle}, ${currentUser.plate}).`,
+      image_data: null,
+    });
 
     await pushNotification(
       order.driver_id,
@@ -739,7 +912,7 @@ export default function RoadAssistApp() {
     showToast(
       order.is_scheduled
         ? 'Бронь принята и сохранена во вкладке «Брони»'
-        : 'Заказ принят в работу!'
+        : 'Заказ принят! Нажмите «Я выехал к клиенту»'
     );
     setMasterTab(order.is_scheduled ? 'scheduled' : 'active');
   };
@@ -749,15 +922,21 @@ export default function RoadAssistApp() {
     const patch: Record<string, unknown> = { status: nextStatus };
 
     if (nextStatus === 'en_route') {
-      const routePts = await fetchRoadRoute(currentUser.lat, currentUser.lng, order.lat, order.lng);
+      const startLat = order.provider_lat ?? resolveMasterDispatchCoords(order)[0];
+      const startLng = order.provider_lng ?? resolveMasterDispatchCoords(order)[1];
+      const routePts =
+        Array.isArray(order.route_points) && order.route_points.length >= 2
+          ? order.route_points
+          : await fetchRoadRoute(startLat, startLng, order.lat, order.lng);
       patch.route_points = routePts;
       patch.remaining_route_points = routePts;
-      patch.provider_lat = currentUser.lat;
-      patch.provider_lng = currentUser.lng;
+      patch.provider_lat = routePts[0][0];
+      patch.provider_lng = routePts[0][1];
       patch.en_route_ts = Date.now();
     } else if (nextStatus === 'arrived') {
       patch.provider_lat = order.lat;
       patch.provider_lng = order.lng;
+      patch.remaining_route_points = [];
       patch.eta_min = 0;
       patch.remaining_distance_km = 0;
     } else if (nextStatus === 'completed') {
@@ -766,13 +945,31 @@ export default function RoadAssistApp() {
         workDoneDraft.trim() || `Услуга «${order.service_title}» выполнена в полном объёме.`;
     }
 
-    const { error } = await supabase.from('ra_orders').update(patch).eq('id', order.id);
+    const { data, error } = await supabase
+      .from('ra_orders')
+      .update(patch)
+      .eq('id', order.id)
+      .select('*')
+      .single();
     if (error) {
       showToast('Ошибка обновления статуса');
       return;
     }
+    if (data) {
+      const updated = data as RAOrder;
+      setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+    }
 
     if (nextStatus === 'en_route') {
+      void supabase.from('ra_messages').insert({
+        channel_type: 'order',
+        channel_id: order.id,
+        sender_id: currentUser.id,
+        sender_role: 'master',
+        sender_name: currentUser.full_name,
+        text: `Я выехал к вам! Ориентировочно буду через ${order.eta_min || 8} мин.`,
+        image_data: null,
+      });
       await pushNotification(
         order.driver_id,
         'driver',
@@ -781,7 +978,17 @@ export default function RoadAssistApp() {
         order.id
       );
       setMasterTab('active');
+      showToast('Вы в пути! Маршрут запущен в реальном времени.');
     } else if (nextStatus === 'arrived') {
+      void supabase.from('ra_messages').insert({
+        channel_type: 'order',
+        channel_id: order.id,
+        sender_id: currentUser.id,
+        sender_role: 'master',
+        sender_name: currentUser.full_name,
+        text: 'Прибыл на точку, включил аварийку. Подхожу к вашему автомобилю.',
+        image_data: null,
+      });
       await pushNotification(
         order.driver_id,
         'driver',
@@ -789,6 +996,7 @@ export default function RoadAssistApp() {
         `${currentUser.full_name} (${currentUser.plate}) ожидает вас у автомобиля.`,
         order.id
       );
+      showToast('Статус обновлён: Вы на месте');
     } else if (nextStatus === 'completed') {
       setWorkDoneDraft('');
       await pushNotification(
@@ -1011,15 +1219,15 @@ export default function RoadAssistApp() {
             )}
           </button>
 
-          <div className="px-3 py-1.5 rounded-full bg-white/95 backdrop-blur-md border border-[#E5E7EB] shadow-md flex items-center gap-2">
-            <div className="w-6 h-6 rounded-full bg-[#9F1239] text-white flex items-center justify-center">
+          <div className="px-2.5 py-1.5 rounded-full bg-white/95 backdrop-blur-md border border-[#E5E7EB] shadow-md flex items-center gap-1.5 min-w-0">
+            <div className="w-6 h-6 rounded-full bg-[#9F1239] text-white flex items-center justify-center shrink-0">
               <ShieldCheck className="w-3.5 h-3.5" />
             </div>
-            <div className="leading-tight">
-              <div className="text-[12.5px] font-extrabold text-[#111318] flex items-center gap-1.5">
-                RoadAssist
+            <div className="leading-tight min-w-0">
+              <div className="text-[12px] font-extrabold text-[#111318] flex items-center gap-1 truncate">
+                <span className={isDemoAccount ? 'hidden min-[390px]:inline' : ''}>AvtoYordam</span>
                 <span
-                  className={`w-2 h-2 rounded-full ${
+                  className={`w-2 h-2 rounded-full shrink-0 ${
                     currentUser.role === 'master'
                       ? currentUser.online
                         ? 'bg-[#15803D]'
@@ -1028,25 +1236,63 @@ export default function RoadAssistApp() {
                   }`}
                 />
               </div>
-              <div className="text-[10px] font-semibold text-[#525866]">
-                {currentUser.role === 'master'
-                  ? currentUser.online
-                    ? 'Вы на линии'
-                    : 'Вы не на линии'
-                  : `${providers.filter((p) => p.online).length} экипажей рядом`}
-              </div>
+              {!isDemoAccount && (
+                <div className="text-[10px] font-semibold text-[#525866] truncate">
+                  {currentUser.role === 'master'
+                    ? currentUser.online
+                      ? 'Вы на линии'
+                      : 'Вы не на линии'
+                    : `${providers.filter((p) => p.online).length} экипажей рядом`}
+                </div>
+              )}
             </div>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setPromoOpen(true)}
-          title="Подписка"
-          className="pointer-events-auto w-10 h-10 rounded-full bg-[#9F1239] text-white shadow-md flex items-center justify-center tap-scale"
-        >
-          <Crown className="w-5 h-5" />
-        </button>
+        <div className="flex items-center gap-1.5 pointer-events-auto">
+          {isDemoAccount && (
+            <div className="p-0.5 rounded-full bg-white/95 backdrop-blur-md border border-[#E5E7EB] shadow-md flex items-center text-[11px] font-extrabold">
+              <button
+                type="button"
+                disabled={switchingDemo}
+                onClick={() => handleSwitchDemoRole('driver')}
+                className={`px-2.5 py-1.5 rounded-full transition tap-scale ${
+                  currentUser.role === 'driver'
+                    ? 'bg-[#111318] text-white'
+                    : 'text-[#525866] hover:text-[#111318]'
+                }`}
+              >
+                Водитель
+              </button>
+              <button
+                type="button"
+                disabled={switchingDemo}
+                onClick={() => handleSwitchDemoRole('master')}
+                className={`px-2.5 py-1.5 rounded-full transition flex items-center gap-1 tap-scale ${
+                  currentUser.role === 'master'
+                    ? 'bg-[#111318] text-white'
+                    : 'text-[#525866] hover:text-[#111318]'
+                }`}
+              >
+                <span>Мастер</span>
+                {masterPendingBadgeCount > 0 && (
+                  <span className="min-w-[16px] h-4 px-1 rounded-full bg-[#9F1239] text-white text-[9.5px] font-extrabold flex items-center justify-center">
+                    {masterPendingBadgeCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setPromoOpen(true)}
+            title="Подписка"
+            className="w-10 h-10 rounded-full bg-[#9F1239] text-white shadow-md flex items-center justify-center tap-scale shrink-0"
+          >
+            <Crown className="w-5 h-5" />
+          </button>
+        </div>
       </div>
 
       {/* FLOATING RIGHT MAP ZOOM CONTROLS (+ / -) */}
@@ -1583,11 +1829,15 @@ export default function RoadAssistApp() {
                       </span>
                     </div>
                     <div className="text-[16px] font-extrabold text-[#111318] mt-1">
-                      {driverActiveOrder.is_scheduled
+                      {driverActiveOrder.is_scheduled && ['searching', 'scheduled'].includes(driverActiveOrder.status)
                         ? `Запись на ${driverActiveOrder.scheduled_date} в ${driverActiveOrder.scheduled_time}`
                         : driverActiveOrder.status === 'arrived'
                         ? 'Специалист прибыл к автомобилю'
-                        : `Подача ~${driverActiveOrder.eta_min} мин`}
+                        : driverActiveOrder.status === 'en_route'
+                        ? `Мастер едет · ~${driverActiveOrder.eta_min} мин (${driverActiveOrder.remaining_distance_km} км)`
+                        : driverActiveOrder.status === 'accepted'
+                        ? 'Заказ принят · готовится к выезду'
+                        : `Поиск мастера · ~${driverActiveOrder.eta_min} мин`}
                     </div>
                   </div>
                   <div className="text-right">
@@ -1600,9 +1850,16 @@ export default function RoadAssistApp() {
                   </div>
                 </div>
 
-                {/* Progress Bar */}
+                {/* Progress Bar with Labels */}
                 <div className="grid grid-cols-4 gap-1.5">
-                  {(['searching', 'accepted', 'en_route', 'arrived'] as const).map((step, idx) => {
+                  {(
+                    [
+                      { id: 'searching', label: 'Поиск' },
+                      { id: 'accepted', label: 'Принят' },
+                      { id: 'en_route', label: 'В пути' },
+                      { id: 'arrived', label: 'На месте' },
+                    ] as const
+                  ).map((step, idx) => {
                     const orderIdx =
                       driverActiveOrder.status === 'searching' || driverActiveOrder.status === 'scheduled'
                         ? 0
@@ -1612,16 +1869,45 @@ export default function RoadAssistApp() {
                         ? 2
                         : 3;
                     return (
-                      <div key={step} className="space-y-1">
+                      <div key={step.id} className="space-y-1">
                         <div
-                          className={`h-1.5 rounded-full ${
+                          className={`h-1.5 rounded-full transition-colors ${
                             idx <= orderIdx ? 'bg-[#9F1239]' : 'bg-[#ECEEF2]'
                           }`}
                         />
+                        <div
+                          className={`text-[10px] font-bold ${
+                            idx <= orderIdx ? 'text-[#111318]' : 'text-[#868E9B]'
+                          }`}
+                        >
+                          {step.label}
+                        </div>
                       </div>
                     );
                   })}
                 </div>
+
+                {/* 1-Tap Demo Shortcut: Jump straight to Demo Master to accept order */}
+                {isDemoAccount && driverActiveOrder.status === 'searching' && (
+                  <div className="p-2.5 pl-3.5 rounded-2xl bg-[#FFF1F3] border border-[#FECDD3] flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-[#111318] leading-tight">
+                      Принять заказ вручную для живого демо?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={switchingDemo}
+                      onClick={() =>
+                        handleSwitchDemoRole(
+                          'master',
+                          driverActiveOrder.is_scheduled ? 'scheduled' : 'feed'
+                        )
+                      }
+                      className="shrink-0 px-3.5 py-2 rounded-full bg-[#9F1239] text-white text-[12px] font-bold shadow-sm tap-scale"
+                    >
+                      Экран Мастера
+                    </button>
+                  </div>
+                )}
 
                 {/* Master Card */}
                 {driverActiveOrder.provider_snapshot?.full_name && (
@@ -2004,6 +2290,17 @@ export default function RoadAssistApp() {
                             <MessageCircle className="w-5 h-5" />
                           </button>
                         </div>
+
+                        {isDemoAccount && (
+                          <button
+                            type="button"
+                            disabled={switchingDemo}
+                            onClick={() => handleSwitchDemoRole('driver')}
+                            className="w-full py-2 rounded-xl bg-white border border-[#E5E7EB] text-[12px] font-bold text-[#9F1239] hover:border-[#9F1239] tap-scale"
+                          >
+                            Посмотреть статус глазами клиента (Водитель) →
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

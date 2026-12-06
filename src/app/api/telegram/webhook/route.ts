@@ -14,7 +14,7 @@ function resolveAppUrl(req: NextRequest): string {
   return `${proto}://${host}`;
 }
 
-const APP_VERSION = '3.6';
+const APP_VERSION = '3.7';
 
 async function sendTelegramMessage(chatId: number, text: string, appUrl: string) {
   if (!BOT_TOKEN) return;

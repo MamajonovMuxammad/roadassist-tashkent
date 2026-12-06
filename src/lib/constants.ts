@@ -2,6 +2,59 @@ import { BreakdownItem, EstimateResult, RAUser, ServiceCenter } from './types';
 
 export const TASHKENT_CENTER: [number, number] = [41.2995, 69.2401];
 export const ROUTE_CRIMSON = '#9F1239';
+export const DEMO_DRIVER_PHONE = '+998901002030';
+export const DEMO_MASTER_ID = '11111111-1111-4111-8111-111111111101';
+export const DEMO_MASTER_PHONE = '+998909451280';
+export const DEMO_DRIVE_DURATION_MS = 28000;
+
+export function interpolateOrderDriving<
+  T extends {
+    status: string;
+    en_route_ts: number | null;
+    route_points: [number, number][];
+    initial_eta_min: number;
+    initial_distance_km: number;
+    lat: number;
+    lng: number;
+  }
+>(order: T, nowMs: number): T {
+  if (
+    order.status !== 'en_route' ||
+    !order.en_route_ts ||
+    !Array.isArray(order.route_points) ||
+    order.route_points.length < 2
+  ) {
+    return order;
+  }
+
+  const pts = order.route_points;
+  const elapsed = Math.max(0, nowMs - Number(order.en_route_ts));
+  const progress = Math.min(0.98, elapsed / DEMO_DRIVE_DURATION_MS);
+
+  const exactIdx = progress * (pts.length - 1);
+  const segIdx = Math.min(pts.length - 2, Math.floor(exactIdx));
+  const frac = exactIdx - segIdx;
+  const p0 = pts[segIdx];
+  const p1 = pts[segIdx + 1];
+  const curLat = Number((p0[0] + (p1[0] - p0[0]) * frac).toFixed(6));
+  const curLng = Number((p0[1] + (p1[1] - p0[1]) * frac).toFixed(6));
+
+  const remainingPts: [number, number][] = [[curLat, curLng], ...pts.slice(segIdx + 1)];
+  const baseEta = Math.max(2, Number(order.initial_eta_min) || 8);
+  const baseDist = Math.max(0.5, Number(order.initial_distance_km) || 2.5);
+  const remEta = Math.max(1, Math.ceil(baseEta * (1 - progress)));
+  const remDist = Number(Math.max(0.1, baseDist * (1 - progress)).toFixed(1));
+
+  return {
+    ...order,
+    provider_lat: curLat,
+    provider_lng: curLng,
+    remaining_route_points: remainingPts,
+    eta_min: remEta,
+    remaining_distance_km: remDist,
+    progress,
+  };
+}
 
 export const LOCATION_PRESETS = [
   { id: 'chilanzar', shortTitle: 'Чиланзар, 9 кв.', address: 'Чиланзарский р-н, 9-й квартал', lat: 41.2858, lng: 69.2036 },
