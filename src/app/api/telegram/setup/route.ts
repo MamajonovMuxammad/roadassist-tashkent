@@ -42,7 +42,7 @@ export async function GET(req: NextRequest) {
   }
 
   const baseUrl = appUrl.split('?')[0].replace(/\/+$/, '');
-  const webAppUrl = appUrl.includes('?') ? appUrl : `${baseUrl}/?v=3.7`;
+  const webAppUrl = appUrl.includes('?') ? appUrl : `${baseUrl}/?v=3.8`;
   const webhookUrl = `${baseUrl}/api/telegram/webhook`;
 
   const [whRes, menuRes, cmdRes] = await Promise.all([

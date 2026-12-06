@@ -169,7 +169,8 @@ export default function RoadAssistApp() {
 
   // Master state
   const [masterTab, setMasterTab] = useState<'active' | 'feed' | 'scheduled' | 'consults'>('active');
-  const [masterActiveIdx, setMasterActiveIdx] = useState(0);
+  const [masterActiveOrderId, setMasterActiveOrderId] = useState<string | null>(null);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [workDoneDraft, setWorkDoneDraft] = useState('');
   const [consultThreads, setConsultThreads] = useState<
     { channelId: string; clientId: string; clientName: string; lastText: string }[]
@@ -218,13 +219,29 @@ export default function RoadAssistApp() {
       try {
         const savedId = localStorage.getItem(SESSION_KEY);
         if (savedId) {
+          // Auto-migrate legacy seeded demo master IDs (1102..1106) to canonical Demo Master (Сардор 1101)
+          const isLegacyDemoMaster =
+            savedId.startsWith('11111111-1111-4111-8111-1111111111') && savedId !== DEMO_MASTER_ID;
+          const lookupId = isLegacyDemoMaster ? DEMO_MASTER_ID : savedId;
           const { data } = await supabase
             .from('ra_users')
             .select('*')
-            .eq('id', savedId)
+            .eq('id', lookupId)
             .maybeSingle();
           if (data) {
-            const u = data as RAUser;
+            let u = data as RAUser;
+            if (lookupId === DEMO_MASTER_ID) {
+              localStorage.setItem(SESSION_KEY, u.id);
+              if (!u.online) {
+                const { data: onData } = await supabase
+                  .from('ra_users')
+                  .update({ online: true })
+                  .eq('id', u.id)
+                  .select('*')
+                  .single();
+                if (onData) u = onData as RAUser;
+              }
+            }
             setCurrentUser(u);
             setCarModel(u.vehicle || CAR_TAGS[0].model);
             setCarPlate(u.plate || CAR_TAGS[0].plate);
@@ -445,7 +462,8 @@ export default function RoadAssistApp() {
     currentUser &&
       (currentUser.phone === DEMO_DRIVER_PHONE ||
         currentUser.id === DEMO_MASTER_ID ||
-        currentUser.phone === DEMO_MASTER_PHONE)
+        currentUser.phone === DEMO_MASTER_PHONE ||
+        currentUser.id.startsWith('11111111-1111-4111-8111-'))
   );
 
   const handleSwitchDemoRole = useCallback(
@@ -614,14 +632,19 @@ export default function RoadAssistApp() {
   const masterSelectedOrder = useMemo(() => {
     let chosen: RAOrder | null = null;
     if (masterTab === 'active') {
-      chosen = masterActiveOrders[Math.min(masterActiveIdx, Math.max(0, masterActiveOrders.length - 1))] || null;
+      chosen =
+        (masterActiveOrderId
+          ? masterActiveOrders.find((o) => o.id === masterActiveOrderId)
+          : null) ||
+        masterActiveOrders[0] ||
+        null;
     } else if (masterTab === 'feed') {
       chosen = masterUrgentFeed[0] || null;
     } else if (masterTab === 'scheduled') {
       chosen = masterScheduledOrders[0] || null;
     }
     return chosen ? interpolateOrderDriving(chosen, driveNowMs) : null;
-  }, [masterTab, masterActiveOrders, masterActiveIdx, masterUrgentFeed, masterScheduledOrders, driveNowMs]);
+  }, [masterTab, masterActiveOrders, masterActiveOrderId, masterUrgentFeed, masterScheduledOrders, driveNowMs]);
 
   const masterPendingBadgeCount = useMemo(
     () =>
@@ -837,176 +860,196 @@ export default function RoadAssistApp() {
   };
 
   const handleMasterAcceptOrder = async (order: RAOrder) => {
-    if (!currentUser) return;
+    if (!currentUser || busyOrderId) return;
     if (!order.is_scheduled && masterActiveOrders.length >= 3) {
-      showToast('Максимум 3 активных заказа одновременно');
+      showToast('Максимум 3 активных заказа одновременно — завершите или снимите один');
       return;
     }
 
-    const [startLat, startLng] = resolveMasterDispatchCoords(order);
-    const routePts = await fetchRoadRoute(startLat, startLng, order.lat, order.lng);
-    const dispatchDistKm = Number(Math.max(0.8, haversineKm(startLat, startLng, order.lat, order.lng) * 1.25).toFixed(1));
-    const dispatchEta = Math.max(4, Math.round(dispatchDistKm / 0.42 + 2));
-    // CRITICAL FIX: Scheduled order transitions to 'scheduled' (stays in Брони, NOT active urgent В работе!)
-    const nextStatus = order.is_scheduled ? 'scheduled' : 'accepted';
+    setBusyOrderId(order.id);
+    try {
+      const [startLat, startLng] = resolveMasterDispatchCoords(order);
+      const routePts = await fetchRoadRoute(startLat, startLng, order.lat, order.lng);
+      const dispatchDistKm = Number(Math.max(0.8, haversineKm(startLat, startLng, order.lat, order.lng) * 1.25).toFixed(1));
+      const dispatchEta = Math.max(4, Math.round(dispatchDistKm / 0.42 + 2));
+      // CRITICAL FIX: Scheduled order transitions to 'scheduled' (stays in Брони, NOT active urgent В работе!)
+      const nextStatus = order.is_scheduled ? 'scheduled' : 'accepted';
 
-    const { data, error } = await supabase
-      .from('ra_orders')
-      .update({
-        master_id: currentUser.id,
-        status: nextStatus,
-        provider_snapshot: {
-          id: currentUser.id,
-          full_name: currentUser.full_name,
-          phone: currentUser.phone,
-          vehicle: currentUser.vehicle,
-          plate: currentUser.plate,
-          rating: currentUser.rating,
-          orders_count: currentUser.orders_count,
-          specialization: currentUser.specialization,
-        },
-        provider_lat: startLat,
-        provider_lng: startLng,
-        eta_min: dispatchEta,
-        initial_eta_min: dispatchEta,
-        initial_distance_km: dispatchDistKm,
-        remaining_distance_km: dispatchDistKm,
-        route_points: routePts,
-        remaining_route_points: routePts,
-      })
-      .eq('id', order.id)
-      .select('*')
-      .single();
+      const { data, error } = await supabase
+        .from('ra_orders')
+        .update({
+          master_id: currentUser.id,
+          status: nextStatus,
+          provider_snapshot: {
+            id: currentUser.id,
+            full_name: currentUser.full_name,
+            phone: currentUser.phone,
+            vehicle: currentUser.vehicle,
+            plate: currentUser.plate,
+            rating: currentUser.rating,
+            orders_count: currentUser.orders_count,
+            specialization: currentUser.specialization,
+          },
+          provider_lat: startLat,
+          provider_lng: startLng,
+          eta_min: dispatchEta,
+          initial_eta_min: dispatchEta,
+          initial_distance_km: dispatchDistKm,
+          remaining_distance_km: dispatchDistKm,
+          route_points: routePts,
+          remaining_route_points: routePts,
+        })
+        .eq('id', order.id)
+        .eq('status', 'searching')
+        .select('*')
+        .single();
 
-    if (error || !data) {
-      showToast('Заказ уже принят другим мастером');
-      return;
+      if (error || !data) {
+        showToast('Заказ уже принят другим мастером или отменён');
+        return;
+      }
+
+      const updatedOrder = data as RAOrder;
+      setOrders((prev) => prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o)));
+      if (!order.is_scheduled) {
+        setMasterActiveOrderId(updatedOrder.id);
+      }
+      setMasterTab(order.is_scheduled ? 'scheduled' : 'active');
+
+      // Auto welcome message + notification (non-blocking so UI switches immediately!)
+      void supabase.from('ra_messages').insert({
+        channel_type: 'order',
+        channel_id: order.id,
+        sender_id: currentUser.id,
+        sender_role: 'master',
+        sender_name: currentUser.full_name,
+        text: order.is_scheduled
+          ? `Ассалому алайкум! Подтвердил вашу бронь на ${order.scheduled_date} в ${order.scheduled_time}.`
+          : `Ассалому алайкум! Заказ принял, готовлюсь к выезду (${currentUser.vehicle}, ${currentUser.plate}).`,
+        image_data: null,
+      });
+
+      void pushNotification(
+        order.driver_id,
+        'driver',
+        order.is_scheduled ? 'Мастер подтвердил вашу бронь' : 'Мастер принял заказ',
+        order.is_scheduled
+          ? `${currentUser.full_name} закрепил за собой запись на ${order.scheduled_date} в ${order.scheduled_time}.`
+          : `${currentUser.full_name} (${currentUser.plate}) готовится к выезду.`,
+        order.id
+      );
+
+      showToast(
+        order.is_scheduled
+          ? 'Бронь принята и сохранена во вкладке «Брони»'
+          : 'Заказ принят! Маршрут построен — нажмите «Я выехал к клиенту»'
+      );
+    } finally {
+      setBusyOrderId(null);
     }
-
-    const updatedOrder = data as RAOrder;
-    setOrders((prev) => prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o)));
-
-    // Auto welcome message in order chat so live demo feels crisp and alive
-    void supabase.from('ra_messages').insert({
-      channel_type: 'order',
-      channel_id: order.id,
-      sender_id: currentUser.id,
-      sender_role: 'master',
-      sender_name: currentUser.full_name,
-      text: order.is_scheduled
-        ? `Ассалому алайкум! Подтвердил вашу бронь на ${order.scheduled_date} в ${order.scheduled_time}.`
-        : `Ассалому алайкум! Заказ принял, готовлюсь к выезду (${currentUser.vehicle}, ${currentUser.plate}).`,
-      image_data: null,
-    });
-
-    await pushNotification(
-      order.driver_id,
-      'driver',
-      order.is_scheduled ? 'Мастер подтвердил вашу бронь' : 'Мастер принял заказ',
-      order.is_scheduled
-        ? `${currentUser.full_name} закрепил за собой запись на ${order.scheduled_date} в ${order.scheduled_time}.`
-        : `${currentUser.full_name} (${currentUser.plate}) готовится к выезду.`,
-      order.id
-    );
-
-    showToast(
-      order.is_scheduled
-        ? 'Бронь принята и сохранена во вкладке «Брони»'
-        : 'Заказ принят! Нажмите «Я выехал к клиенту»'
-    );
-    setMasterTab(order.is_scheduled ? 'scheduled' : 'active');
   };
 
   const handleMasterAdvanceStatus = async (order: RAOrder, nextStatus: 'en_route' | 'arrived' | 'completed') => {
-    if (!currentUser) return;
-    const patch: Record<string, unknown> = { status: nextStatus };
+    if (!currentUser || busyOrderId) return;
+    setBusyOrderId(order.id);
+    try {
+      const patch: Record<string, unknown> = { status: nextStatus };
 
-    if (nextStatus === 'en_route') {
-      const startLat = order.provider_lat ?? resolveMasterDispatchCoords(order)[0];
-      const startLng = order.provider_lng ?? resolveMasterDispatchCoords(order)[1];
-      const routePts =
-        Array.isArray(order.route_points) && order.route_points.length >= 2
-          ? order.route_points
-          : await fetchRoadRoute(startLat, startLng, order.lat, order.lng);
-      patch.route_points = routePts;
-      patch.remaining_route_points = routePts;
-      patch.provider_lat = routePts[0][0];
-      patch.provider_lng = routePts[0][1];
-      patch.en_route_ts = Date.now();
-    } else if (nextStatus === 'arrived') {
-      patch.provider_lat = order.lat;
-      patch.provider_lng = order.lng;
-      patch.remaining_route_points = [];
-      patch.eta_min = 0;
-      patch.remaining_distance_km = 0;
-    } else if (nextStatus === 'completed') {
-      patch.completed_at = new Date().toISOString();
-      patch.work_done_details =
-        workDoneDraft.trim() || `Услуга «${order.service_title}» выполнена в полном объёме.`;
-    }
+      if (nextStatus === 'en_route') {
+        const startLat = order.provider_lat ?? resolveMasterDispatchCoords(order)[0];
+        const startLng = order.provider_lng ?? resolveMasterDispatchCoords(order)[1];
+        const routePts =
+          Array.isArray(order.route_points) && order.route_points.length >= 2
+            ? order.route_points
+            : await fetchRoadRoute(startLat, startLng, order.lat, order.lng);
+        patch.route_points = routePts;
+        patch.remaining_route_points = routePts;
+        patch.provider_lat = routePts[0][0];
+        patch.provider_lng = routePts[0][1];
+        patch.en_route_ts = Date.now();
+      } else if (nextStatus === 'arrived') {
+        patch.provider_lat = order.lat;
+        patch.provider_lng = order.lng;
+        patch.remaining_route_points = [];
+        patch.eta_min = 0;
+        patch.remaining_distance_km = 0;
+      } else if (nextStatus === 'completed') {
+        patch.completed_at = new Date().toISOString();
+        patch.work_done_details =
+          workDoneDraft.trim() || `Услуга «${order.service_title}» выполнена в полном объёме.`;
+      }
 
-    const { data, error } = await supabase
-      .from('ra_orders')
-      .update(patch)
-      .eq('id', order.id)
-      .select('*')
-      .single();
-    if (error) {
-      showToast('Ошибка обновления статуса');
-      return;
-    }
-    if (data) {
-      const updated = data as RAOrder;
-      setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
-    }
+      const { data, error } = await supabase
+        .from('ra_orders')
+        .update(patch)
+        .eq('id', order.id)
+        .select('*')
+        .single();
+      if (error) {
+        showToast(`Ошибка статуса: ${error.message.slice(0, 60)}`);
+        return;
+      }
+      if (data) {
+        const updated = data as RAOrder;
+        setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+        if (nextStatus === 'en_route' || nextStatus === 'arrived') {
+          setMasterActiveOrderId(updated.id);
+          setMasterTab('active');
+        } else if (nextStatus === 'completed') {
+          setMasterActiveOrderId(null);
+        }
+      }
 
-    if (nextStatus === 'en_route') {
-      void supabase.from('ra_messages').insert({
-        channel_type: 'order',
-        channel_id: order.id,
-        sender_id: currentUser.id,
-        sender_role: 'master',
-        sender_name: currentUser.full_name,
-        text: `Я выехал к вам! Ориентировочно буду через ${order.eta_min || 8} мин.`,
-        image_data: null,
-      });
-      await pushNotification(
-        order.driver_id,
-        'driver',
-        'Мастер выехал к вам',
-        `${currentUser.full_name} уже в пути. Ориентировочно ${order.eta_min} мин.`,
-        order.id
-      );
-      setMasterTab('active');
-      showToast('Вы в пути! Маршрут запущен в реальном времени.');
-    } else if (nextStatus === 'arrived') {
-      void supabase.from('ra_messages').insert({
-        channel_type: 'order',
-        channel_id: order.id,
-        sender_id: currentUser.id,
-        sender_role: 'master',
-        sender_name: currentUser.full_name,
-        text: 'Прибыл на точку, включил аварийку. Подхожу к вашему автомобилю.',
-        image_data: null,
-      });
-      await pushNotification(
-        order.driver_id,
-        'driver',
-        'Мастер прибыл на место',
-        `${currentUser.full_name} (${currentUser.plate}) ожидает вас у автомобиля.`,
-        order.id
-      );
-      showToast('Статус обновлён: Вы на месте');
-    } else if (nextStatus === 'completed') {
-      setWorkDoneDraft('');
-      await pushNotification(
-        order.driver_id,
-        'driver',
-        'Заказ завершён',
-        `Спасибо, что выбрали RoadAssist! Будем рады вашей оценке мастера ${currentUser.full_name}.`,
-        order.id
-      );
-      showToast('Заказ завершён! Данные сохранены в историю обслуживания.');
+      if (nextStatus === 'en_route') {
+        setDriveNowMs(Date.now());
+        void supabase.from('ra_messages').insert({
+          channel_type: 'order',
+          channel_id: order.id,
+          sender_id: currentUser.id,
+          sender_role: 'master',
+          sender_name: currentUser.full_name,
+          text: `Я выехал к вам! Ориентировочно буду через ${order.eta_min || 8} мин.`,
+          image_data: null,
+        });
+        void pushNotification(
+          order.driver_id,
+          'driver',
+          'Мастер выехал к вам',
+          `${currentUser.full_name} уже в пути. Ориентировочно ${order.eta_min} мин.`,
+          order.id
+        );
+        showToast('Вы выехали к клиенту! Движение по маршруту запущено.');
+      } else if (nextStatus === 'arrived') {
+        void supabase.from('ra_messages').insert({
+          channel_type: 'order',
+          channel_id: order.id,
+          sender_id: currentUser.id,
+          sender_role: 'master',
+          sender_name: currentUser.full_name,
+          text: 'Прибыл на точку, включил аварийку. Подхожу к вашему автомобилю.',
+          image_data: null,
+        });
+        void pushNotification(
+          order.driver_id,
+          'driver',
+          'Мастер прибыл на место',
+          `${currentUser.full_name} (${currentUser.plate}) ожидает вас у автомобиля.`,
+          order.id
+        );
+        showToast('Статус обновлён: Вы на месте');
+      } else if (nextStatus === 'completed') {
+        setWorkDoneDraft('');
+        void pushNotification(
+          order.driver_id,
+          'driver',
+          'Заказ завершён',
+          `Спасибо, что выбрали AvtoYordam! Будем рады вашей оценке мастера ${currentUser.full_name}.`,
+          order.id
+        );
+        showToast('Заказ завершён! Данные сохранены в историю обслуживания.');
+      }
+    } finally {
+      setBusyOrderId(null);
     }
   };
 
@@ -2203,27 +2246,35 @@ export default function RoadAssistApp() {
                 ) : (
                   <div className="space-y-2.5">
                     {masterActiveOrders.length > 1 && (
-                      <div className="flex gap-1.5">
-                        {masterActiveOrders.map((o, i) => (
-                          <button
-                            key={o.id}
-                            type="button"
-                            onClick={() => setMasterActiveIdx(i)}
-                            className={`px-3 py-1 rounded-full text-[11.5px] font-bold ${
-                              i === masterActiveIdx ? 'bg-[#111318] text-white' : 'bg-[#ECEEF2] text-[#111318]'
-                            }`}
-                          >
-                            {i + 1}. #RA-{o.seq}
-                          </button>
-                        ))}
+                      <div className="flex gap-1.5 overflow-x-auto clean-scroll">
+                        {masterActiveOrders.map((o, i) => {
+                          const isSel = masterSelectedOrder?.id === o.id;
+                          return (
+                            <button
+                              key={o.id}
+                              type="button"
+                              onClick={() => setMasterActiveOrderId(o.id)}
+                              className={`shrink-0 px-3 py-1 rounded-full text-[11.5px] font-bold ${
+                                isSel ? 'bg-[#111318] text-white' : 'bg-[#ECEEF2] text-[#111318]'
+                              }`}
+                            >
+                              {i + 1}. #RA-{o.seq}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
 
                     {masterSelectedOrder && (
                       <div className="p-3.5 rounded-2xl bg-[#F6F7F9] border border-[#E5E7EB] space-y-2.5">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="px-2.5 py-0.5 rounded-full bg-[#FFF1F3] text-[#9F1239] text-[11px] font-bold">
-                            #RA-{masterSelectedOrder.seq} · {masterSelectedOrder.service_title}
+                            #RA-{masterSelectedOrder.seq} ·{' '}
+                            {masterSelectedOrder.status === 'accepted'
+                              ? 'Принят'
+                              : masterSelectedOrder.status === 'en_route'
+                              ? `В пути · ~${masterSelectedOrder.eta_min} мин`
+                              : 'На месте'}
                           </span>
                           <span className="font-mono text-[14.5px] font-extrabold text-[#111318]">
                             {formatUZS(masterSelectedOrder.total_price)}
@@ -2235,7 +2286,11 @@ export default function RoadAssistApp() {
                         </div>
                         <div className="text-[12px] text-[#525866] flex items-start gap-1.5">
                           <MapPin className="w-3.5 h-3.5 mt-0.5 text-[#9F1239] shrink-0" />
-                          <span>{masterSelectedOrder.address}</span>
+                          <span>
+                            {masterSelectedOrder.address}
+                            {masterSelectedOrder.remaining_distance_km > 0 &&
+                              ` · ${masterSelectedOrder.remaining_distance_km} км`}
+                          </span>
                         </div>
                         {masterSelectedOrder.dest_address && (
                           <div className="text-[12px] text-[#525866]">
@@ -2257,28 +2312,33 @@ export default function RoadAssistApp() {
                           {masterSelectedOrder.status === 'accepted' && (
                             <button
                               type="button"
+                              disabled={busyOrderId === masterSelectedOrder.id}
                               onClick={() => handleMasterAdvanceStatus(masterSelectedOrder, 'en_route')}
-                              className="flex-1 h-11 rounded-xl bg-[#9F1239] text-white font-bold text-[13.5px] tap-scale"
+                              className="flex-1 h-11 rounded-xl bg-[#9F1239] text-white font-bold text-[13.5px] tap-scale disabled:opacity-60"
                             >
-                              Я выехал к клиенту
+                              {busyOrderId === masterSelectedOrder.id ? 'Запускаем маршрут...' : 'Я выехал к клиенту'}
                             </button>
                           )}
                           {masterSelectedOrder.status === 'en_route' && (
                             <button
                               type="button"
+                              disabled={busyOrderId === masterSelectedOrder.id}
                               onClick={() => handleMasterAdvanceStatus(masterSelectedOrder, 'arrived')}
-                              className="flex-1 h-11 rounded-xl bg-[#9F1239] text-white font-bold text-[13.5px] tap-scale"
+                              className="flex-1 h-11 rounded-xl bg-[#9F1239] text-white font-bold text-[13.5px] tap-scale disabled:opacity-60"
                             >
-                              Я прибыл на место
+                              {busyOrderId === masterSelectedOrder.id ? 'Обновляем...' : 'Я прибыл на место'}
                             </button>
                           )}
                           {masterSelectedOrder.status === 'arrived' && (
                             <button
                               type="button"
+                              disabled={busyOrderId === masterSelectedOrder.id}
                               onClick={() => handleMasterAdvanceStatus(masterSelectedOrder, 'completed')}
-                              className="flex-1 h-11 rounded-xl bg-[#9F1239] text-white font-bold text-[13.5px] tap-scale"
+                              className="flex-1 h-11 rounded-xl bg-[#9F1239] text-white font-bold text-[13.5px] tap-scale disabled:opacity-60"
                             >
-                              Завершить заказ · {formatUZS(masterSelectedOrder.total_price)}
+                              {busyOrderId === masterSelectedOrder.id
+                                ? 'Завершаем...'
+                                : `Завершить заказ · ${formatUZS(masterSelectedOrder.total_price)}`}
                             </button>
                           )}
 
@@ -2291,16 +2351,27 @@ export default function RoadAssistApp() {
                           </button>
                         </div>
 
-                        {isDemoAccount && (
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          {isDemoAccount ? (
+                            <button
+                              type="button"
+                              disabled={switchingDemo}
+                              onClick={() => handleSwitchDemoRole('driver')}
+                              className="flex-1 py-2 rounded-xl bg-white border border-[#E5E7EB] text-[12px] font-bold text-[#9F1239] hover:border-[#9F1239] tap-scale"
+                            >
+                              Экран клиента (Водитель) →
+                            </button>
+                          ) : (
+                            <span />
+                          )}
                           <button
                             type="button"
-                            disabled={switchingDemo}
-                            onClick={() => handleSwitchDemoRole('driver')}
-                            className="w-full py-2 rounded-xl bg-white border border-[#E5E7EB] text-[12px] font-bold text-[#9F1239] hover:border-[#9F1239] tap-scale"
+                            onClick={() => handleCancelOrder(masterSelectedOrder.id)}
+                            className="px-3 py-2 rounded-xl text-[11.5px] font-bold text-[#868E9B] hover:text-[#9F1239]"
                           >
-                            Посмотреть статус глазами клиента (Водитель) →
+                            Снять
                           </button>
-                        )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -2335,10 +2406,11 @@ export default function RoadAssistApp() {
                       </div>
                       <button
                         type="button"
+                        disabled={busyOrderId === o.id}
                         onClick={() => handleMasterAcceptOrder(o)}
-                        className="w-full h-10 rounded-xl bg-[#9F1239] text-white font-bold text-[13px] tap-scale"
+                        className="w-full h-10 rounded-xl bg-[#9F1239] text-white font-bold text-[13px] tap-scale disabled:opacity-60"
                       >
-                        Принять заказ
+                        {busyOrderId === o.id ? 'Принимаем и строим маршрут...' : 'Принять заказ'}
                       </button>
                     </div>
                   ))

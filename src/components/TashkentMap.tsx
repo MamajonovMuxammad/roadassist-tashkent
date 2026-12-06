@@ -275,12 +275,19 @@ export default function TashkentMap({
       boundsPts.push([orderToRender.dest_lat, orderToRender.dest_lng]);
     }
 
-    // Road route polyline
-    const routePts =
+    // Road route polyline (always show fallback straight connector if route_points is empty once accepted)
+    const routePts: [number, number][] =
       orderToRender.remaining_route_points && orderToRender.remaining_route_points.length >= 2
         ? orderToRender.remaining_route_points
         : orderToRender.route_points && orderToRender.route_points.length >= 2
         ? orderToRender.route_points
+        : orderToRender.provider_lat != null &&
+          orderToRender.provider_lng != null &&
+          ['accepted', 'en_route', 'scheduled'].includes(orderToRender.status)
+        ? [
+            [orderToRender.provider_lat, orderToRender.provider_lng],
+            [orderToRender.lat, orderToRender.lng],
+          ]
         : [];
 
     if (routePts.length >= 2) {

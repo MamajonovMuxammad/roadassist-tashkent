@@ -16,7 +16,7 @@ function resolveAppUrl(req: NextRequest): string {
   return 'https://roadassist-tashkent.vercel.app';
 }
 
-const APP_VERSION = '3.7';
+const APP_VERSION = '3.8';
 
 async function sendTelegramMessage(chatId: number, text: string, appUrl: string) {
   if (!BOT_TOKEN) return;
