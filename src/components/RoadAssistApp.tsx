@@ -893,14 +893,19 @@ export default function RoadAssistApp() {
     });
   };
 
-  const handleStartCall = (mode: 'audio' | 'video', targetUserId: string, targetName: string) => {
+  const handleStartCall = useCallback((mode: 'audio' | 'video', targetUserId: string, targetName: string) => {
+    setDrawerOpen(false);
     setOutgoingCall({
       mode,
       targetUserId,
       targetName,
       callId: `call-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     });
-  };
+  }, []);
+
+  const handleClearOutgoingCall = useCallback(() => {
+    setOutgoingCall(null);
+  }, []);
 
   const scrollServices = (dir: -1 | 1) => {
     serviceScrollRef.current?.scrollBy({ left: dir * 160, behavior: 'smooth' });
@@ -2255,7 +2260,7 @@ export default function RoadAssistApp() {
       <CallOverlay
         currentUser={currentUser}
         outgoingRequest={outgoingCall}
-        onClearOutgoing={() => setOutgoingCall(null)}
+        onClearOutgoing={handleClearOutgoingCall}
         onToast={showToast}
       />
     </div>

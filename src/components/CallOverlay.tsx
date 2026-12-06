@@ -42,27 +42,14 @@ interface SignalPayload {
   candidate?: RTCIceCandidateInit;
 }
 
-// Official OpenRelay TURN (UDP + TCP + 443) + Google STUN
+// Fast, verified STUN servers (no dead/401 TURN servers that stall ICE gathering)
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:openrelay.metered.ca:80' },
-    {
-      urls: 'turn:openrelay.metered.ca:80',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turn:openrelay.metered.ca:443',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:global.relay.metered.ca:80' },
   ],
   iceCandidatePoolSize: 8,
 };
@@ -76,6 +63,7 @@ export default function CallOverlay({
   const [status, setStatus] = useState<CallStatus>('idle');
   const [callMode, setCallMode] = useState<'audio' | 'video'>('audio');
   const [peerName, setPeerName] = useState<string>('');
+  const [ringDelivered, setRingDelivered] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [hasRemoteStream, setHasRemoteStream] = useState(false);
 
@@ -84,6 +72,16 @@ export default function CallOverlay({
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [torchOn, setTorchOn] = useState(false);
 
+  // Stable refs for callbacks & user info so the Realtime channel NEVER tears down on re-renders!
+  const onClearOutgoingRef = useRef(onClearOutgoing);
+  onClearOutgoingRef.current = onClearOutgoing;
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+  const userNameRef = useRef(currentUser.full_name);
+  userNameRef.current = currentUser.full_name;
+  const userIdRef = useRef(currentUser.id);
+  userIdRef.current = currentUser.id;
+
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
@@ -91,6 +89,7 @@ export default function CallOverlay({
   const channelReadyRef = useRef<boolean>(false);
   const ringIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const lastHandledOutgoingIdRef = useRef<string>('');
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -132,21 +131,24 @@ export default function CallOverlay({
     pendingIceRef.current = [];
     callIdRef.current = '';
     peerIdRef.current = '';
+    lastHandledOutgoingIdRef.current = '';
 
     setStatus('idle');
+    setRingDelivered(false);
     setElapsedSec(0);
     setHasRemoteStream(false);
     setMicMuted(false);
     setCamOff(false);
     setTorchOn(false);
-    onClearOutgoing();
-  }, [onClearOutgoing, stopRingLoop]);
+    onClearOutgoingRef.current();
+  }, [stopRingLoop]);
 
   const sendSignal = useCallback((payload: SignalPayload) => {
-    if (!channelRef.current) return;
-    channelRef.current.send({
+    const ch = channelRef.current;
+    if (!ch) return;
+    ch.send({
       type: 'broadcast',
-      event: 'ra-call-v4',
+      event: 'ra-call-v5',
       payload,
     });
   }, []);
@@ -219,6 +221,7 @@ export default function CallOverlay({
           remoteStream.addTrack(event.track);
         }
         setHasRemoteStream(true);
+        setStatus('connected');
         attachStreams();
       };
 
@@ -227,8 +230,8 @@ export default function CallOverlay({
           sendSignal({
             type: 'ice',
             callId: activeCallId,
-            fromUserId: currentUser.id,
-            fromName: currentUser.full_name,
+            fromUserId: userIdRef.current,
+            fromName: userNameRef.current,
             toUserId: targetUserId,
             mode,
             candidate: event.candidate.toJSON(),
@@ -244,8 +247,7 @@ export default function CallOverlay({
         } else if (st === 'disconnected') {
           pc.restartIce?.();
         } else if (st === 'failed') {
-          onToast('Слабое соединение — попробуйте перезвонить');
-          cleanupCall();
+          onToastRef.current('Мобильная сеть блокирует P2P — попробуйте по Wi-Fi или перезвоните');
         }
       };
 
@@ -253,37 +255,34 @@ export default function CallOverlay({
         if (pc.connectionState === 'connected') {
           setStatus('connected');
           attachStreams();
-        } else if (pc.connectionState === 'failed') {
-          onToast('Соединение прервано');
-          cleanupCall();
         }
       };
 
       pcRef.current = pc;
       return pc;
     },
-    [attachStreams, cleanupCall, currentUser.full_name, currentUser.id, onToast, sendSignal]
+    [attachStreams, sendSignal]
   );
 
-  // Global Supabase Realtime signaling channel (Ring -> Accept -> Offer -> Answer -> ICE)
+  // PERMANENT Realtime Signaling Subscription — depends ONLY on [currentUser.id]!
   useEffect(() => {
+    const myId = currentUser.id;
     const ch = supabase.channel('ra-webrtc-calls', {
       config: { broadcast: { self: false } },
     });
 
-    ch.on('broadcast', { event: 'ra-call-v4' }, async ({ payload }) => {
+    ch.on('broadcast', { event: 'ra-call-v5' }, async ({ payload }) => {
       const sig = payload as SignalPayload;
-      if (!sig || sig.toUserId !== currentUser.id) return;
+      if (!sig || sig.toUserId !== myId) return;
 
-      // 1. Incoming RING (may be retried every 1.5s until we ACK!)
+      // 1. Incoming RING
       if (sig.type === 'ring') {
         if (statusRef.current === 'ringing' && callIdRef.current === sig.callId) {
-          // Duplicate retry of the same ring -> just ACK again
           sendSignal({
             type: 'ring-ack',
             callId: sig.callId,
-            fromUserId: currentUser.id,
-            fromName: currentUser.full_name,
+            fromUserId: myId,
+            fromName: userNameRef.current,
             toUserId: sig.fromUserId,
             mode: sig.mode,
           });
@@ -293,8 +292,8 @@ export default function CallOverlay({
           sendSignal({
             type: 'reject',
             callId: sig.callId,
-            fromUserId: currentUser.id,
-            fromName: currentUser.full_name,
+            fromUserId: myId,
+            fromName: userNameRef.current,
             toUserId: sig.fromUserId,
             mode: sig.mode,
           });
@@ -313,21 +312,22 @@ export default function CallOverlay({
         sendSignal({
           type: 'ring-ack',
           callId: sig.callId,
-          fromUserId: currentUser.id,
-          fromName: currentUser.full_name,
+          fromUserId: myId,
+          fromName: userNameRef.current,
           toUserId: sig.fromUserId,
           mode: sig.mode,
         });
       }
 
-      // 2. Caller got RING-ACK -> stop spamming ring
+      // 2. Caller received RING-ACK
       else if (sig.type === 'ring-ack') {
         if (sig.callId === callIdRef.current) {
+          setRingDelivered(true);
           stopRingLoop();
         }
       }
 
-      // 3. Callee pressed ACCEPT -> Caller now creates Offer and sends it cleanly!
+      // 3. Callee pressed ACCEPT -> Caller creates and sends Offer
       else if (sig.type === 'accept') {
         if (sig.callId !== callIdRef.current) return;
         stopRingLoop();
@@ -346,20 +346,20 @@ export default function CallOverlay({
           sendSignal({
             type: 'offer',
             callId: sig.callId,
-            fromUserId: currentUser.id,
-            fromName: currentUser.full_name,
+            fromUserId: myId,
+            fromName: userNameRef.current,
             toUserId: sig.fromUserId,
             mode: callModeRef.current,
             sdp: offer,
           });
           attachStreams();
         } catch {
-          onToast('Разрешите доступ к микрофону и камере');
+          onToastRef.current('Разрешите доступ к микрофону и камере');
           cleanupCall();
         }
       }
 
-      // 4. Callee received OFFER -> setRemoteDescription + createAnswer + flush ICE
+      // 4. Callee received OFFER -> createAnswer
       else if (sig.type === 'offer') {
         if (sig.callId !== callIdRef.current || !sig.sdp) return;
         try {
@@ -379,20 +379,20 @@ export default function CallOverlay({
           sendSignal({
             type: 'answer',
             callId: sig.callId,
-            fromUserId: currentUser.id,
-            fromName: currentUser.full_name,
+            fromUserId: myId,
+            fromName: userNameRef.current,
             toUserId: sig.fromUserId,
             mode: sig.mode,
             sdp: answer,
           });
           attachStreams();
         } catch {
-          onToast('Не удалось подключить камеру или микрофон');
+          onToastRef.current('Не удалось подключить микрофон или камеру');
           cleanupCall();
         }
       }
 
-      // 5. Caller received ANSWER -> setRemoteDescription + flush ICE
+      // 5. Caller received ANSWER
       else if (sig.type === 'answer') {
         if (sig.callId !== callIdRef.current || !pcRef.current || !sig.sdp) return;
         await pcRef.current.setRemoteDescription(new RTCSessionDescription(sig.sdp));
@@ -416,17 +416,17 @@ export default function CallOverlay({
       // 7. Hangup / Reject
       else if (sig.type === 'hangup') {
         if (sig.callId === callIdRef.current) {
-          onToast('Собеседник завершил звонок');
+          onToastRef.current('Собеседник завершил звонок');
           cleanupCall();
         }
       } else if (sig.type === 'reject') {
         if (sig.callId === callIdRef.current) {
-          onToast('Собеседник отклонил звонок');
+          onToastRef.current('Собеседник отклонил звонок');
           cleanupCall();
         }
       }
-    }).subscribe((state) => {
-      channelReadyRef.current = state === 'SUBSCRIBED';
+    }).subscribe((st) => {
+      channelReadyRef.current = st === 'SUBSCRIBED';
     });
 
     channelRef.current = ch;
@@ -436,22 +436,16 @@ export default function CallOverlay({
       supabase.removeChannel(ch);
       channelRef.current = null;
     };
-  }, [
-    attachStreams,
-    cleanupCall,
-    createPeerConnection,
-    currentUser.full_name,
-    currentUser.id,
-    getLocalMedia,
-    onToast,
-    sendSignal,
-    stopRingLoop,
-  ]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser.id]);
 
-  // Start outgoing call: ring IMMEDIATELY with 1.5s retry + warm up local media in parallel!
+  // Trigger Outgoing Call cleanly (only once per callId)
   useEffect(() => {
-    if (!outgoingRequest || statusRef.current !== 'idle') return;
+    if (!outgoingRequest) return;
+    if (lastHandledOutgoingIdRef.current === outgoingRequest.callId) return;
+    if (statusRef.current !== 'idle') return;
 
+    lastHandledOutgoingIdRef.current = outgoingRequest.callId;
     callIdRef.current = outgoingRequest.callId;
     peerIdRef.current = outgoingRequest.targetUserId;
     callModeRef.current = outgoingRequest.mode;
@@ -460,53 +454,42 @@ export default function CallOverlay({
     setPeerName(outgoingRequest.targetName);
     setCallMode(outgoingRequest.mode);
     setFacingMode('user');
+    setRingDelivered(false);
     setStatus('calling');
 
     const emitRing = () => {
       sendSignal({
         type: 'ring',
         callId: outgoingRequest.callId,
-        fromUserId: currentUser.id,
-        fromName: currentUser.full_name,
+        fromUserId: userIdRef.current,
+        fromName: userNameRef.current,
         toUserId: outgoingRequest.targetUserId,
         mode: outgoingRequest.mode,
       });
     };
 
-    // Send immediately AND retry every 1.5s until callee ACKs or 35s timeout
     emitRing();
     let tries = 0;
     stopRingLoop();
     ringIntervalRef.current = setInterval(() => {
       tries += 1;
-      if (statusRef.current !== 'calling' || tries > 22) {
+      if (statusRef.current !== 'calling' || tries > 24) {
         stopRingLoop();
-        if (statusRef.current === 'calling' && tries > 22) {
-          onToast('Собеседник не отвечает');
+        if (statusRef.current === 'calling' && tries > 24) {
+          onToastRef.current('Собеседник не отвечает');
           cleanupCall();
         }
         return;
       }
       emitRing();
-    }, 1500);
+    }, 1200);
 
-    // Pre-warm camera/mic in parallel so Offer is instant when callee accepts
     getLocalMedia(outgoingRequest.mode)
       .then(() => attachStreams())
       .catch(() => {
-        onToast('Разрешите доступ к микрофону и камере');
+        onToastRef.current('Разрешите доступ к микрофону и камере');
       });
-  }, [
-    outgoingRequest,
-    attachStreams,
-    cleanupCall,
-    currentUser.full_name,
-    currentUser.id,
-    getLocalMedia,
-    onToast,
-    sendSignal,
-    stopRingLoop,
-  ]);
+  }, [outgoingRequest, attachStreams, cleanupCall, getLocalMedia, sendSignal, stopRingLoop]);
 
   const handleAcceptIncoming = async () => {
     if (!callIdRef.current || !peerIdRef.current) return;
@@ -517,13 +500,13 @@ export default function CallOverlay({
       sendSignal({
         type: 'accept',
         callId: callIdRef.current,
-        fromUserId: currentUser.id,
-        fromName: currentUser.full_name,
+        fromUserId: userIdRef.current,
+        fromName: userNameRef.current,
         toUserId: peerIdRef.current,
         mode: callModeRef.current,
       });
     } catch {
-      onToast('Разрешите доступ к микрофону и камере');
+      onToastRef.current('Разрешите доступ к микрофону и камере');
       cleanupCall();
     }
   };
@@ -533,8 +516,8 @@ export default function CallOverlay({
       sendSignal({
         type: 'reject',
         callId: callIdRef.current,
-        fromUserId: currentUser.id,
-        fromName: currentUser.full_name,
+        fromUserId: userIdRef.current,
+        fromName: userNameRef.current,
         toUserId: peerIdRef.current,
         mode: callModeRef.current,
       });
@@ -547,8 +530,8 @@ export default function CallOverlay({
       sendSignal({
         type: 'hangup',
         callId: callIdRef.current,
-        fromUserId: currentUser.id,
-        fromName: currentUser.full_name,
+        fromUserId: userIdRef.current,
+        fromName: userNameRef.current,
         toUserId: peerIdRef.current,
         mode: callModeRef.current,
       });
@@ -593,14 +576,14 @@ export default function CallOverlay({
       setTorchOn(false);
       attachStreams();
     } catch {
-      onToast('Не удалось переключить камеру');
+      onToastRef.current('Не удалось переключить камеру');
     }
   };
 
   const toggleFlashlight = async () => {
     const track = localStreamRef.current?.getVideoTracks()[0];
     if (!track) {
-      onToast('Фонарик доступен только во время видеозвонка');
+      onToastRef.current('Фонарик доступен только во время видеозвонка');
       return;
     }
     try {
@@ -610,7 +593,7 @@ export default function CallOverlay({
       });
       setTorchOn(next);
     } catch {
-      onToast('Переключитесь на тыловую камеру, чтобы включить фонарик');
+      onToastRef.current('Переключитесь на тыловую камеру, чтобы включить фонарик');
     }
   };
 
@@ -654,8 +637,8 @@ export default function CallOverlay({
         <h2 className="text-[24px] font-extrabold tracking-tight">{peerName || 'Собеседник'}</h2>
         <p className="text-[13.5px] font-semibold text-white/80 mt-1">
           {status === 'ringing' && 'Входящий звонок...'}
-          {status === 'calling' && 'Вызов... ожидаем ответа'}
-          {status === 'connecting' && 'Соединение...'}
+          {status === 'calling' && (ringDelivered ? 'Гудки · ожидаем ответа...' : 'Вызов...')}
+          {status === 'connecting' && 'Соединение аудио и видео...'}
           {status === 'connected' && `${mins}:${secs}`}
         </p>
       </div>
