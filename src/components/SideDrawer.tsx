@@ -191,8 +191,8 @@ export default function SideDrawer({
         className="fixed inset-0 bg-black/45 backdrop-blur-[2px] transition-opacity"
       />
 
-      {/* Drawer container inside 430px shell */}
-      <div className="relative w-full max-w-[430px] h-full pointer-events-none">
+      {/* Drawer container */}
+      <div className="relative w-full sm:max-w-[430px] h-full pointer-events-none">
         <div
           className={`pointer-events-auto h-full bg-[#F6F7F9] shadow-2xl flex flex-col transition-all duration-300 ease-out ${
             isExpanded ? 'w-full' : 'w-[84%]'

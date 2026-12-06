@@ -192,7 +192,7 @@ export default function ChatSheet({
 
   return (
     <div className="fixed inset-0 z-[1400] flex justify-center bg-black/40 backdrop-blur-[2px]">
-      <div className="w-full max-w-[430px] h-full bg-[#F6F7F9] flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-200">
+      <div className="w-full sm:max-w-[430px] h-full bg-[#F6F7F9] flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-200">
         {/* Header */}
         <div className="bg-white border-b border-[#E5E7EB] px-4 py-3 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">

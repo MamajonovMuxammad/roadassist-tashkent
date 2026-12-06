@@ -63,18 +63,24 @@ button:active:not(:disabled) {
 
 .app-shell {
   width: 100%;
-  max-width: 440px;
+  max-width: 100%;
   height: 100dvh;
+  margin: 0 auto;
   position: relative;
   overflow: hidden;
-  background: #ECEAEF;
+  background: #F6F7F9;
 }
 
-@media (min-width: 500px) {
-  .app-viewport {
+@media (min-width: 640px) {
+  body {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background: #E9EBEF;
     padding: 14px;
   }
   .app-shell {
+    max-width: 430px;
     height: calc(100dvh - 28px);
     max-height: 920px;
     border-radius: 32px;

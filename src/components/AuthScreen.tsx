@@ -58,10 +58,8 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
       tg.expand?.();
       tg.setHeaderColor?.('#9F1239');
       const u = tg.initDataUnsafe?.user;
-      if (u) {
-        const name = [u.first_name, u.last_name].filter(Boolean).join(' ').trim();
-        if (name) setFullName((prev) => prev || name);
-        if (u.username) setTgHandle('@' + u.username);
+      if (u?.username) {
+        setTgHandle('@' + u.username);
       }
     }
   }, []);
@@ -104,7 +102,7 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
         .from('ra_users')
         .select('*')
         .eq('phone', normPhone)
-        .eq('password', password.trim())
+        .eq('password_hash', password.trim())
         .maybeSingle();
 
       if (dbErr) throw dbErr;
@@ -178,7 +176,7 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
         role,
         full_name: fullName.trim(),
         phone: normPhone,
-        password: password.trim(),
+        password_hash: password.trim(),
         otp_code: code,
         is_verified: false,
         has_pass: false,
@@ -280,7 +278,7 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             role: 'driver',
             full_name: 'Азизбек Каримов',
             phone: demoPhone,
-            password: 'demo1234',
+            password_hash: 'demo1234',
             is_verified: true,
             has_pass: false,
             pro_subscribed: false,
