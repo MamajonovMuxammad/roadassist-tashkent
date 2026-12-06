@@ -1,17 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Phone,
-  PhoneOff,
-  Video,
-  VideoOff,
-  Mic,
-  MicOff,
-  RefreshCw,
-  Flashlight,
-  FlashlightOff,
-} from 'lucide-react';
+import { Phone, PhoneOff, Video, Volume2 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { RAUser } from '@/lib/types';
 
@@ -29,48 +19,22 @@ interface CallOverlayProps {
   onToast: (msg: string) => void;
 }
 
-type CallStatus = 'idle' | 'calling' | 'ringing' | 'connecting' | 'connected';
+type CallStatus = 'idle' | 'calling' | 'ringing' | 'connected';
 
 interface SignalPayload {
-  type: 'offer' | 'answer' | 'ice' | 'hangup' | 'reject';
+  type: 'ring' | 'accept' | 'hangup' | 'reject';
   callId: string;
+  roomId: string;
   fromUserId: string;
   fromName: string;
   toUserId: string;
   mode: 'audio' | 'video';
-  sdp?: RTCSessionDescriptionInit;
-  candidate?: RTCIceCandidateInit;
 }
 
-// STUN + public TURN relays (UDP + TCP + 443) so mobile 4G/5G NATs in Uzbekistan connect reliably
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.relay.metered.ca:80' },
-    {
-      urls: 'turn:global.relay.metered.ca:80',
-      username: 'e8dd65b92f6dde431f82789a',
-      credential: '3X6hB7M7r0E3B9nN',
-    },
-    {
-      urls: 'turn:global.relay.metered.ca:80?transport=tcp',
-      username: 'e8dd65b92f6dde431f82789a',
-      credential: '3X6hB7M7r0E3B9nN',
-    },
-    {
-      urls: 'turn:global.relay.metered.ca:443',
-      username: 'e8dd65b92f6dde431f82789a',
-      credential: '3X6hB7M7r0E3B9nN',
-    },
-    {
-      urls: 'turns:global.relay.metered.ca:443?transport=tcp',
-      username: 'e8dd65b92f6dde431f82789a',
-      credential: '3X6hB7M7r0E3B9nN',
-    },
-  ],
-  iceCandidatePoolSize: 10,
-};
+function makeRoomId(callId: string): string {
+  const clean = callId.replace(/[^a-zA-Z0-9]/g, '').slice(-16);
+  return `ra${clean || Date.now()}`;
+}
 
 export default function CallOverlay({
   currentUser,
@@ -81,183 +45,59 @@ export default function CallOverlay({
   const [status, setStatus] = useState<CallStatus>('idle');
   const [callMode, setCallMode] = useState<'audio' | 'video'>('audio');
   const [peerName, setPeerName] = useState<string>('');
+  const [roomId, setRoomId] = useState<string>('');
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
 
-  const [micMuted, setMicMuted] = useState(false);
-  const [camOff, setCamOff] = useState(false);
-  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-  const [torchOn, setTorchOn] = useState(false);
-
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const localStreamRef = useRef<MediaStream | null>(null);
-  const remoteStreamRef = useRef<MediaStream | null>(null);
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
-  const pendingOfferRef = useRef<SignalPayload | null>(null);
-  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
-
-  const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
-  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
-
   const statusRef = useRef<CallStatus>(status);
   statusRef.current = status;
   const callIdRef = useRef<string>('');
+  const roomIdRef = useRef<string>('');
   const peerIdRef = useRef<string>('');
   const callModeRef = useRef<'audio' | 'video'>(callMode);
   callModeRef.current = callMode;
 
   const cleanupCall = useCallback(() => {
-    if (pcRef.current) {
-      pcRef.current.onicecandidate = null;
-      pcRef.current.ontrack = null;
-      pcRef.current.oniceconnectionstatechange = null;
-      pcRef.current.onconnectionstatechange = null;
-      pcRef.current.close();
-      pcRef.current = null;
-    }
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
-    }
-    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
-    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
-    if (localVideoRef.current) localVideoRef.current.srcObject = null;
-
-    remoteStreamRef.current = null;
-    pendingOfferRef.current = null;
-    pendingIceRef.current = [];
     callIdRef.current = '';
+    roomIdRef.current = '';
     peerIdRef.current = '';
-
     setStatus('idle');
+    setRoomId('');
     setElapsedSec(0);
-    setHasRemoteVideo(false);
-    setMicMuted(false);
-    setCamOff(false);
-    setTorchOn(false);
     onClearOutgoing();
   }, [onClearOutgoing]);
 
   const sendSignal = useCallback((payload: SignalPayload) => {
     channelRef.current?.send({
       type: 'broadcast',
-      event: 'webrtc-signal',
+      event: 'call-signal',
       payload,
     });
   }, []);
 
-  const attachStreamsToElements = useCallback(() => {
-    if (localVideoRef.current && localStreamRef.current) {
-      if (localVideoRef.current.srcObject !== localStreamRef.current) {
-        localVideoRef.current.srcObject = localStreamRef.current;
-      }
-      localVideoRef.current.play().catch(() => {});
-    }
-
-    if (remoteStreamRef.current) {
-      if (callModeRef.current === 'video' && remoteVideoRef.current) {
-        if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
-          remoteVideoRef.current.srcObject = remoteStreamRef.current;
-        }
-        remoteVideoRef.current.muted = false;
-        remoteVideoRef.current.play().catch(() => {});
-      } else if (callModeRef.current === 'audio' && remoteAudioRef.current) {
-        if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
-          remoteAudioRef.current.srcObject = remoteStreamRef.current;
-        }
-        remoteAudioRef.current.muted = false;
-        remoteAudioRef.current.play().catch(() => {});
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    attachStreamsToElements();
-  }, [status, callMode, hasRemoteVideo, attachStreamsToElements]);
-
-  // Call duration timer
+  // Live call timer
   useEffect(() => {
     if (status !== 'connected') return;
     const t = setInterval(() => setElapsedSec((s) => s + 1), 1000);
     return () => clearInterval(t);
   }, [status]);
 
-  const createPeerConnection = useCallback(
-    (targetUserId: string, activeCallId: string, mode: 'audio' | 'video') => {
-      const pc = new RTCPeerConnection(RTC_CONFIG);
-      const remoteStream = new MediaStream();
-      remoteStreamRef.current = remoteStream;
-
-      pc.ontrack = (event) => {
-        if (event.streams && event.streams[0]) {
-          remoteStreamRef.current = event.streams[0];
-          event.streams[0].getTracks().forEach((tr) => {
-            if (tr.kind === 'video') setHasRemoteVideo(true);
-          });
-        } else if (event.track) {
-          remoteStream.addTrack(event.track);
-          if (event.track.kind === 'video') setHasRemoteVideo(true);
-        }
-        attachStreamsToElements();
-      };
-
-      pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          sendSignal({
-            type: 'ice',
-            callId: activeCallId,
-            fromUserId: currentUser.id,
-            fromName: currentUser.full_name,
-            toUserId: targetUserId,
-            mode,
-            candidate: event.candidate.toJSON(),
-          });
-        }
-      };
-
-      pc.oniceconnectionstatechange = () => {
-        const st = pc.iceConnectionState;
-        if (st === 'connected' || st === 'completed') {
-          setStatus('connected');
-          attachStreamsToElements();
-        } else if (st === 'failed') {
-          onToast('Не удалось установить аудио/видео соединение. Попробуйте ещё раз.');
-          cleanupCall();
-        }
-      };
-
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'connected') {
-          setStatus('connected');
-          attachStreamsToElements();
-        } else if (pc.connectionState === 'failed') {
-          onToast('Соединение звонка прервано');
-          cleanupCall();
-        }
-      };
-
-      pcRef.current = pc;
-      return pc;
-    },
-    [attachStreamsToElements, cleanupCall, currentUser.full_name, currentUser.id, onToast, sendSignal]
-  );
-
-  // Subscribe to global Supabase Realtime Broadcast signaling channel
+  // Subscribe to global Supabase Realtime Broadcast signaling
   useEffect(() => {
     const ch = supabase.channel('ra-webrtc-calls', {
       config: { broadcast: { self: false } },
     });
 
-    ch.on('broadcast', { event: 'webrtc-signal' }, async ({ payload }) => {
+    ch.on('broadcast', { event: 'call-signal' }, ({ payload }) => {
       const sig = payload as SignalPayload;
       if (!sig || sig.toUserId !== currentUser.id) return;
 
-      if (sig.type === 'offer') {
+      if (sig.type === 'ring') {
         if (statusRef.current !== 'idle') {
           sendSignal({
             type: 'reject',
             callId: sig.callId,
+            roomId: sig.roomId,
             fromUserId: currentUser.id,
             fromName: currentUser.full_name,
             toUserId: sig.fromUserId,
@@ -265,33 +105,19 @@ export default function CallOverlay({
           });
           return;
         }
-        // Set refs synchronously so incoming ICE candidates are NEVER dropped!
-        pendingOfferRef.current = sig;
-        pendingIceRef.current = [];
         callIdRef.current = sig.callId;
+        roomIdRef.current = sig.roomId;
         peerIdRef.current = sig.fromUserId;
         callModeRef.current = sig.mode;
 
+        setRoomId(sig.roomId);
         setPeerName(sig.fromName);
         setCallMode(sig.mode);
         setStatus('ringing');
-      } else if (sig.type === 'answer') {
-        if (sig.callId !== callIdRef.current || !pcRef.current || !sig.sdp) return;
-        setStatus('connecting');
-        await pcRef.current.setRemoteDescription(new RTCSessionDescription(sig.sdp));
-        for (const c of pendingIceRef.current) {
-          await pcRef.current.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
-        }
-        pendingIceRef.current = [];
-        attachStreamsToElements();
-      } else if (sig.type === 'ice') {
-        const expectedId = callIdRef.current || pendingOfferRef.current?.callId;
-        if (!expectedId || sig.callId !== expectedId || !sig.candidate) return;
-        if (pcRef.current && pcRef.current.remoteDescription) {
-          await pcRef.current.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});
-        } else {
-          pendingIceRef.current.push(sig.candidate);
-        }
+      } else if (sig.type === 'accept') {
+        if (sig.callId !== callIdRef.current) return;
+        setRoomId(sig.roomId);
+        setStatus('connected');
       } else if (sig.type === 'hangup') {
         if (sig.callId === callIdRef.current) {
           onToast('Собеседник завершил звонок');
@@ -310,141 +136,54 @@ export default function CallOverlay({
       supabase.removeChannel(ch);
       channelRef.current = null;
     };
-  }, [attachStreamsToElements, cleanupCall, currentUser.full_name, currentUser.id, onToast, sendSignal]);
+  }, [cleanupCall, currentUser.full_name, currentUser.id, onToast, sendSignal]);
 
-  // Start outgoing call when requested
+  // Start outgoing call
   useEffect(() => {
     if (!outgoingRequest || statusRef.current !== 'idle') return;
 
-    const startOutgoing = async () => {
-      try {
-        const isVideo = outgoingRequest.mode === 'video';
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-          video: isVideo ? { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } : false,
-        });
-        localStreamRef.current = stream;
+    const newRoom = makeRoomId(outgoingRequest.callId);
+    callIdRef.current = outgoingRequest.callId;
+    roomIdRef.current = newRoom;
+    peerIdRef.current = outgoingRequest.targetUserId;
+    callModeRef.current = outgoingRequest.mode;
 
-        callIdRef.current = outgoingRequest.callId;
-        peerIdRef.current = outgoingRequest.targetUserId;
-        callModeRef.current = outgoingRequest.mode;
+    setRoomId(newRoom);
+    setPeerName(outgoingRequest.targetName);
+    setCallMode(outgoingRequest.mode);
+    setStatus('calling');
 
-        setPeerName(outgoingRequest.targetName);
-        setCallMode(outgoingRequest.mode);
-        setFacingMode('user');
-        setStatus('calling');
+    sendSignal({
+      type: 'ring',
+      callId: outgoingRequest.callId,
+      roomId: newRoom,
+      fromUserId: currentUser.id,
+      fromName: currentUser.full_name,
+      toUserId: outgoingRequest.targetUserId,
+      mode: outgoingRequest.mode,
+    });
+  }, [outgoingRequest, currentUser.full_name, currentUser.id, sendSignal]);
 
-        const pc = createPeerConnection(
-          outgoingRequest.targetUserId,
-          outgoingRequest.callId,
-          outgoingRequest.mode
-        );
-        stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-
-        const offer = await pc.createOffer({
-          offerToReceiveAudio: true,
-          offerToReceiveVideo: isVideo,
-        });
-        await pc.setLocalDescription(offer);
-
-        sendSignal({
-          type: 'offer',
-          callId: outgoingRequest.callId,
-          fromUserId: currentUser.id,
-          fromName: currentUser.full_name,
-          toUserId: outgoingRequest.targetUserId,
-          mode: outgoingRequest.mode,
-          sdp: offer,
-        });
-        attachStreamsToElements();
-      } catch {
-        onToast('Разрешите доступ к микрофону и камере для звонка');
-        cleanupCall();
-      }
-    };
-
-    startOutgoing();
-  }, [
-    outgoingRequest,
-    attachStreamsToElements,
-    cleanupCall,
-    createPeerConnection,
-    currentUser.full_name,
-    currentUser.id,
-    onToast,
-    sendSignal,
-  ]);
-
-  const handleAcceptIncoming = async () => {
-    const offerSig = pendingOfferRef.current;
-    if (!offerSig || !offerSig.sdp) return;
-
-    try {
-      setStatus('connecting');
-      const isVideo = offerSig.mode === 'video';
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: isVideo ? { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } : false,
-      });
-      localStreamRef.current = stream;
-
-      const pc = createPeerConnection(offerSig.fromUserId, offerSig.callId, offerSig.mode);
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-
-      await pc.setRemoteDescription(new RTCSessionDescription(offerSig.sdp));
-      for (const c of pendingIceRef.current) {
-        await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
-      }
-      pendingIceRef.current = [];
-
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-
-      sendSignal({
-        type: 'answer',
-        callId: offerSig.callId,
-        fromUserId: currentUser.id,
-        fromName: currentUser.full_name,
-        toUserId: offerSig.fromUserId,
-        mode: offerSig.mode,
-        sdp: answer,
-      });
-
-      attachStreamsToElements();
-    } catch {
-      onToast('Не удалось получить доступ к камере/микрофону');
-      cleanupCall();
-    }
+  const handleAcceptIncoming = () => {
+    if (!callIdRef.current || !peerIdRef.current) return;
+    sendSignal({
+      type: 'accept',
+      callId: callIdRef.current,
+      roomId: roomIdRef.current,
+      fromUserId: currentUser.id,
+      fromName: currentUser.full_name,
+      toUserId: peerIdRef.current,
+      mode: callModeRef.current,
+    });
+    setStatus('connected');
   };
 
   const handleRejectIncoming = () => {
-    const offerSig = pendingOfferRef.current;
-    if (offerSig) {
+    if (callIdRef.current && peerIdRef.current) {
       sendSignal({
         type: 'reject',
-        callId: offerSig.callId,
-        fromUserId: currentUser.id,
-        fromName: currentUser.full_name,
-        toUserId: offerSig.fromUserId,
-        mode: offerSig.mode,
-      });
-    }
-    cleanupCall();
-  };
-
-  const handleHangup = () => {
-    if (peerIdRef.current && callIdRef.current) {
-      sendSignal({
-        type: 'hangup',
         callId: callIdRef.current,
+        roomId: roomIdRef.current,
         fromUserId: currentUser.id,
         fromName: currentUser.full_name,
         toUserId: peerIdRef.current,
@@ -454,211 +193,146 @@ export default function CallOverlay({
     cleanupCall();
   };
 
-  const toggleMic = () => {
-    const track = localStreamRef.current?.getAudioTracks()[0];
-    if (!track) return;
-    track.enabled = micMuted;
-    setMicMuted(!micMuted);
-  };
-
-  const toggleCamera = () => {
-    const track = localStreamRef.current?.getVideoTracks()[0];
-    if (!track) return;
-    track.enabled = camOff;
-    setCamOff(!camOff);
-  };
-
-  const switchCamera = async () => {
-    if (callMode !== 'video' || !localStreamRef.current || !pcRef.current) return;
-    const nextFacing = facingMode === 'environment' ? 'user' : 'environment';
-    try {
-      const newStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: nextFacing }, width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
+  const handleHangup = () => {
+    if (callIdRef.current && peerIdRef.current) {
+      sendSignal({
+        type: 'hangup',
+        callId: callIdRef.current,
+        roomId: roomIdRef.current,
+        fromUserId: currentUser.id,
+        fromName: currentUser.full_name,
+        toUserId: peerIdRef.current,
+        mode: callModeRef.current,
       });
-      const newTrack = newStream.getVideoTracks()[0];
-      const oldTrack = localStreamRef.current.getVideoTracks()[0];
-      if (oldTrack) {
-        oldTrack.stop();
-        localStreamRef.current.removeTrack(oldTrack);
-      }
-      localStreamRef.current.addTrack(newTrack);
-
-      const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender) await sender.replaceTrack(newTrack);
-
-      setFacingMode(nextFacing);
-      setTorchOn(false);
-      attachStreamsToElements();
-    } catch {
-      onToast('Не удалось переключить камеру на этом устройстве');
     }
-  };
-
-  const toggleFlashlight = async () => {
-    const track = localStreamRef.current?.getVideoTracks()[0];
-    if (!track) {
-      onToast('Вспышка доступна только во время видеозвонка');
-      return;
-    }
-    try {
-      const next = !torchOn;
-      await track.applyConstraints({
-        advanced: [{ torch: next } as MediaTrackConstraintSet],
-      });
-      setTorchOn(next);
-    } catch {
-      onToast('Фонарик работает только на тыловой камере — сначала переключите камеру');
-    }
+    cleanupCall();
   };
 
   if (status === 'idle') return null;
 
   const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
   const secs = String(elapsedSec % 60).padStart(2, '0');
+  const safeLabel = encodeURIComponent(currentUser.full_name || 'User');
+
+  // VDO.Ninja room URL with global TURN relays (works on all mobile 4G/5G NATs without login)
+  const vdoUrl =
+    callMode === 'video'
+      ? `https://vdo.ninja/?room=${roomId}&password=ra2026&autostart&nopreview&noheader&label=${safeLabel}&quality=2&codec=vp8`
+      : `https://vdo.ninja/?room=${roomId}&password=ra2026&autostart&nopreview&noheader&miconly&label=${safeLabel}`;
 
   return (
     <div className="fixed inset-0 z-[1800] bg-[#111318] text-white flex flex-col justify-between">
-      {/* Audio-only remote stream element */}
-      {callMode === 'audio' && <audio ref={remoteAudioRef} autoPlay playsInline />}
-
-      {/* Fullscreen Remote Video (includes remote audio track!) */}
-      {callMode === 'video' && (
-        <video
-          ref={remoteVideoRef}
-          autoPlay
-          playsInline
-          onClick={() => remoteVideoRef.current?.play().catch(() => {})}
-          className="absolute inset-0 w-full h-full object-cover bg-[#111318]"
-        />
-      )}
-
-      {/* Local PiP Video */}
-      {callMode === 'video' && (
-        <div className="absolute top-5 right-4 z-20 w-28 h-40 rounded-2xl overflow-hidden border-2 border-white/30 shadow-2xl bg-black">
-          <video
-            ref={localVideoRef}
-            autoPlay
-            playsInline
-            muted
-            className="w-full h-full object-cover"
-          />
-        </div>
-      )}
-
-      {/* Top Info Overlay */}
-      <div className="relative z-10 pt-10 px-6 text-center bg-gradient-to-b from-black/75 via-black/35 to-transparent pb-12 pointer-events-none">
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 backdrop-blur-md text-[11px] font-bold uppercase tracking-wider mb-3">
-          {callMode === 'video' ? <Video className="w-3.5 h-3.5" /> : <Phone className="w-3.5 h-3.5" />}
-          {callMode === 'video' ? 'Видеозвонок · RoadAssist' : 'Аудиозвонок · RoadAssist'}
-        </div>
-        <h2 className="text-[24px] font-extrabold tracking-tight">{peerName || 'Собеседник'}</h2>
-        <p className="text-[13.5px] font-semibold text-white/80 mt-1">
-          {status === 'ringing' && 'Входящий звонок по интернету...'}
-          {status === 'calling' && 'Вызов... ожидаем ответа'}
-          {status === 'connecting' && 'Подключение аудио и видео...'}
-          {status === 'connected' && `${mins}:${secs}`}
-        </p>
-      </div>
-
-      {/* Center Avatar for Audio Call */}
-      {callMode === 'audio' && (
-        <div className="relative z-10 flex flex-col items-center justify-center">
-          <div className="w-28 h-28 rounded-full bg-gradient-to-br from-[#9F1239] to-[#6B0F2B] flex items-center justify-center text-[34px] font-extrabold shadow-[0_0_0_16px_rgba(159,18,57,0.22)]">
-            {(peerName || 'M').slice(0, 1).toUpperCase()}
+      {/* Top Bar */}
+      <div className="relative z-20 px-4 py-3 bg-[#111318]/95 border-b border-white/10 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-full bg-[#9F1239] flex items-center justify-center shrink-0">
+            {callMode === 'video' ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+          </div>
+          <div className="min-w-0">
+            <div className="text-[14.5px] font-extrabold truncate">{peerName || 'Собеседник'}</div>
+            <div className="text-[11.5px] font-semibold text-white/75">
+              {status === 'ringing' && 'Входящий звонок по интернету...'}
+              {status === 'calling' && 'Вызов... ожидаем ответа'}
+              {status === 'connected' && `${callMode === 'video' ? 'Видеозвонок' : 'Аудиозвонок'} · ${mins}:${secs}`}
+            </div>
           </div>
         </div>
-      )}
 
-      {/* Bottom Controls */}
-      <div className="relative z-10 pb-10 pt-8 px-6 bg-gradient-to-t from-black/85 via-black/45 to-transparent">
-        {status === 'ringing' ? (
-          <div className="flex items-center justify-center gap-12">
-            <button
-              type="button"
-              onClick={handleRejectIncoming}
-              className="flex flex-col items-center gap-2 tap-scale"
-            >
-              <div className="w-16 h-16 rounded-full bg-[#BE123C] flex items-center justify-center shadow-lg">
-                <PhoneOff className="w-7 h-7 text-white" />
-              </div>
-              <span className="text-[12px] font-bold text-white/85">Отклонить</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleAcceptIncoming}
-              className="flex flex-col items-center gap-2 tap-scale"
-            >
-              <div className="w-16 h-16 rounded-full bg-[#15803D] flex items-center justify-center shadow-lg animate-pulse">
-                {callMode === 'video' ? (
-                  <Video className="w-7 h-7 text-white" />
-                ) : (
-                  <Phone className="w-7 h-7 text-white" />
-                )}
-              </div>
-              <span className="text-[12px] font-bold text-white/85">Принять</span>
-            </button>
-          </div>
-        ) : (
-          <div className="flex items-center justify-center gap-3.5 flex-wrap">
-            <button
-              type="button"
-              onClick={toggleMic}
-              title="Микрофон"
-              className={`p-3.5 rounded-full flex items-center justify-center transition tap-scale ${
-                micMuted ? 'bg-white text-[#111318]' : 'bg-white/15 backdrop-blur-md text-white'
-              }`}
-            >
-              {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-            </button>
-
-            {callMode === 'video' && (
-              <>
-                <button
-                  type="button"
-                  onClick={toggleCamera}
-                  title="Камера"
-                  className={`p-3.5 rounded-full flex items-center justify-center transition tap-scale ${
-                    camOff ? 'bg-white text-[#111318]' : 'bg-white/15 backdrop-blur-md text-white'
-                  }`}
-                >
-                  {camOff ? <VideoOff className="w-5 h-5" /> : <Video className="w-5 h-5" />}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={switchCamera}
-                  title="Сменить камеру"
-                  className="p-3.5 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center tap-scale"
-                >
-                  <RefreshCw className="w-5 h-5" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={toggleFlashlight}
-                  title="Фонарик / Вспышка"
-                  className={`p-3.5 rounded-full flex items-center justify-center transition tap-scale ${
-                    torchOn ? 'bg-[#F59E0B] text-[#111318]' : 'bg-white/15 backdrop-blur-md text-white'
-                  }`}
-                >
-                  {torchOn ? <Flashlight className="w-5 h-5" /> : <FlashlightOff className="w-5 h-5" />}
-                </button>
-              </>
-            )}
-
-            <button
-              type="button"
-              onClick={handleHangup}
-              title="Завершить звонок"
-              className="w-14 h-14 rounded-full bg-[#BE123C] text-white flex items-center justify-center shadow-lg tap-scale"
-            >
-              <PhoneOff className="w-6 h-6" />
-            </button>
-          </div>
+        {status === 'connected' && (
+          <button
+            type="button"
+            onClick={handleHangup}
+            className="px-3.5 py-2 rounded-full bg-[#BE123C] text-white text-[12px] font-bold flex items-center gap-1.5 tap-scale shrink-0"
+          >
+            <PhoneOff className="w-4 h-4" />
+            Завершить
+          </button>
         )}
       </div>
+
+      {/* Main Call Area */}
+      {status === 'connected' && roomId ? (
+        <div className="relative flex-1 w-full bg-black overflow-hidden">
+          <iframe
+            src={vdoUrl}
+            title="RoadAssist Live Call"
+            allow="camera *; microphone *; autoplay; fullscreen; speaker-selection; display-capture"
+            className="w-full h-full border-0"
+          />
+          {callMode === 'audio' && (
+            <div className="pointer-events-none absolute inset-x-0 top-6 flex flex-col items-center">
+              <div className="px-3.5 py-1.5 rounded-full bg-[#111318]/85 border border-white/15 text-[12px] font-bold flex items-center gap-2">
+                <Volume2 className="w-4 h-4 text-[#FDA4AF]" />
+                Аудиосвязь активна · {mins}:{secs}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex-1 flex flex-col items-center justify-center px-6 text-center space-y-5">
+          <div className="w-28 h-28 rounded-full bg-gradient-to-br from-[#9F1239] to-[#6B0F2B] flex items-center justify-center text-[36px] font-extrabold shadow-[0_0_0_18px_rgba(159,18,57,0.22)] animate-pulse">
+            {(peerName || 'M').slice(0, 1).toUpperCase()}
+          </div>
+          <div>
+            <div className="text-[22px] font-extrabold">{peerName || 'Собеседник'}</div>
+            <div className="text-[13.5px] text-white/75 mt-1">
+              {status === 'ringing'
+                ? callMode === 'video'
+                  ? 'Входящий видеозвонок...'
+                  : 'Входящий аудиозвонок...'
+                : 'Идёт вызов...'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Controls for Ringing / Calling */}
+      {status !== 'connected' && (
+        <div className="relative z-20 pb-10 pt-6 px-6 bg-gradient-to-t from-black/85 to-transparent">
+          {status === 'ringing' ? (
+            <div className="flex items-center justify-center gap-14">
+              <button
+                type="button"
+                onClick={handleRejectIncoming}
+                className="flex flex-col items-center gap-2 tap-scale"
+              >
+                <div className="w-16 h-16 rounded-full bg-[#BE123C] flex items-center justify-center shadow-lg">
+                  <PhoneOff className="w-7 h-7 text-white" />
+                </div>
+                <span className="text-[12.5px] font-bold text-white/85">Отклонить</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleAcceptIncoming}
+                className="flex flex-col items-center gap-2 tap-scale"
+              >
+                <div className="w-16 h-16 rounded-full bg-[#15803D] flex items-center justify-center shadow-lg animate-pulse">
+                  {callMode === 'video' ? (
+                    <Video className="w-7 h-7 text-white" />
+                  ) : (
+                    <Phone className="w-7 h-7 text-white" />
+                  )}
+                </div>
+                <span className="text-[12.5px] font-bold text-white/85">Принять</span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={handleHangup}
+                className="flex flex-col items-center gap-2 tap-scale"
+              >
+                <div className="w-16 h-16 rounded-full bg-[#BE123C] flex items-center justify-center shadow-lg">
+                  <PhoneOff className="w-7 h-7 text-white" />
+                </div>
+                <span className="text-[12.5px] font-bold text-white/85">Отменить</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
