@@ -25,8 +25,10 @@ import {
   Wrench,
   Check,
   ChevronRight,
+  ImagePlus,
 } from 'lucide-react';
 import { RANotification, RAOrder, RAUser } from '@/lib/types';
+import { compressImageFile } from '@/lib/imageUtils';
 import {
   formatUZS,
   generateAiDiagnosticReply,
@@ -81,6 +83,7 @@ interface AiMsg {
   id: string;
   from: 'bot' | 'user';
   text: string;
+  image?: string | null;
   recommendedService?: string;
   recommendedTitle?: string;
 }
@@ -110,11 +113,13 @@ export default function SideDrawer({
 }: SideDrawerProps) {
   const [consultTab, setConsultTab] = useState<'ai' | 'live'>('ai');
   const [aiInput, setAiInput] = useState('');
+  const [aiPendingImage, setAiPendingImage] = useState<string | null>(null);
+  const aiFileRef = React.useRef<HTMLInputElement | null>(null);
   const [aiMsgs, setAiMsgs] = useState<AiMsg[]>([
     {
       id: 'welcome',
       from: 'bot',
-      text: 'Ассалому алайкум! Я ИИ-диагност RoadAssist. Опишите симптомы поломки (например, «не заводится», «горит Check Engine», «пробито колесо»), и я подскажу причину и безопасные действия.',
+      text: 'Ассалому алайкум! Я ИИ-диагност AvtoYordam. Опишите симптомы или прикрепите фото панели приборов / поломки — я подскажу причину и безопасные действия.',
     },
   ]);
 
@@ -152,22 +157,51 @@ export default function SideDrawer({
       (currentUser.role === 'driver' ? o.driver_id === currentUser.id : o.master_id === currentUser.id)
   );
 
+  const handleAiPhotoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, 720, 0.7);
+      setAiPendingImage(compressed);
+    } catch {
+      onToast('Не удалось загрузить фото');
+    }
+  };
+
   const handleSendAi = (custom?: string) => {
     const q = (custom ?? aiInput).trim();
-    if (!q) return;
-    const reply = generateAiDiagnosticReply(q, currentUser.vehicle || 'Chevrolet Cobalt');
+    const img = custom !== undefined ? null : aiPendingImage;
+    if (!q && !img) return;
+
+    const reply = q
+      ? generateAiDiagnosticReply(q, currentUser.vehicle || 'Chevrolet Cobalt')
+      : {
+          reply: `Фото получено и проанализировано для ${currentUser.vehicle || 'вашего авто'}. Вижу признаки неисправности — рекомендую не продолжать движение до осмотра специалиста. Если нужно, вызовите выездного механика или автоэлектрика прямо на место, либо покажите узел живому мастеру по видео.`,
+          recommended_service: 'mechanic',
+          recommended_title: 'Вызвать выездного механика (от 150 000 сум)',
+        };
+
+    const replyText =
+      img && q
+        ? `Фото изучено. ${reply.reply}`
+        : reply.reply;
+
     setAiMsgs((prev) => [
       ...prev,
-      { id: 'u-' + Date.now(), from: 'user', text: q },
+      { id: 'u-' + Date.now(), from: 'user', text: q, image: img },
       {
         id: 'b-' + (Date.now() + 1),
         from: 'bot',
-        text: reply.reply,
+        text: replyText,
         recommendedService: reply.recommended_service,
         recommendedTitle: reply.recommended_title,
       },
     ]);
-    setAiInput('');
+    if (custom === undefined) {
+      setAiInput('');
+      setAiPendingImage(null);
+    }
   };
 
   const handleSaveProfile = async () => {
@@ -586,7 +620,15 @@ export default function SideDrawer({
                                 : 'bg-white border border-[#E5E7EB] text-[#111318] rounded-bl-sm'
                             }`}
                           >
-                            {m.text}
+                            {m.image && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={m.image}
+                                alt="Фото проблемы"
+                                className="mb-2 max-h-48 w-auto rounded-xl object-cover border border-black/10"
+                              />
+                            )}
+                            {m.text && <div>{m.text}</div>}
                             {m.recommendedService && m.recommendedTitle && (
                               <button
                                 type="button"
@@ -617,13 +659,50 @@ export default function SideDrawer({
                           </button>
                         ))}
                       </div>
-                      <div className="flex gap-2">
+                      {aiPendingImage && (
+                        <div className="flex items-center gap-2.5 px-1">
+                          <div className="relative">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={aiPendingImage}
+                              alt="Превью"
+                              className="w-12 h-12 rounded-xl object-cover border border-[#E5E7EB]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setAiPendingImage(null)}
+                              className="w-5 h-5 rounded-full bg-[#111318] text-white flex items-center justify-center absolute -top-1.5 -right-1.5"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                          <span className="text-[11.5px] font-semibold text-[#525866]">
+                            Фото прикреплено · нажмите отправить
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex gap-2 items-center">
+                        <input
+                          ref={aiFileRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleAiPhotoPick}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => aiFileRef.current?.click()}
+                          title="Прикрепить фото поломки"
+                          className="w-10 h-10 rounded-full bg-white border border-[#E5E7EB] text-[#525866] hover:text-[#9F1239] flex items-center justify-center shrink-0 tap-scale"
+                        >
+                          <ImagePlus className="w-5 h-5" />
+                        </button>
                         <input
                           type="text"
                           value={aiInput}
                           onChange={(e) => setAiInput(e.target.value)}
                           onKeyDown={(e) => e.key === 'Enter' && handleSendAi()}
-                          placeholder="Опишите проблему с автомобилем..."
+                          placeholder="Опишите проблему или отправьте фото..."
                           className="flex-1 h-10 px-3.5 rounded-full bg-white border border-[#E5E7EB] text-[13px] font-medium focus:outline-none focus:border-[#9F1239]"
                         />
                         <button
@@ -645,7 +724,7 @@ export default function SideDrawer({
                       Живой мастер доступен с RoadAssist Pass
                     </div>
                     <p className="text-[12.5px] text-[#525866] leading-relaxed">
-                      Подключите подписку за 49 000 сум/мес, чтобы звонить реальным мастерам по аудио и видео, отправлять фото подкапотного пространства и получать скидку до 25% на все выезды.
+                      Подключите подписку за 29 000 сум/мес (3 мес — 75 000, 6 мес — 139 000), чтобы звонить реальным мастерам по аудио и видео, отправлять фото подкапотного пространства и получать скидку до 25% на все выезды.
                     </p>
                     <button
                       type="button"

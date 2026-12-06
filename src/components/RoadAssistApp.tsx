@@ -2135,8 +2135,13 @@ export default function RoadAssistApp() {
                 </button>
               </div>
               <h3 className="text-[20px] font-extrabold mt-2">
-                {currentUser.role === 'master' ? '99 000 сум / мес' : '49 000 сум / мес'}
+                {currentUser.role === 'master' ? '59 000 сум / мес' : '29 000 сум / мес'}
               </h3>
+              <p className="text-[11.5px] font-bold text-[#FDA4AF] mt-0.5">
+                {currentUser.role === 'master'
+                  ? '3 мес — 155 000 сум · 6 мес — 289 000 сум'
+                  : '3 мес — 75 000 сум · 6 мес — 139 000 сум'}
+              </p>
               <p className="text-[12.5px] text-white/85 mt-1">
                 {currentUser.role === 'master'
                   ? 'Сниженная комиссия 7% вместо 12% + доступ к эксклюзивным VIP-заказам.'
