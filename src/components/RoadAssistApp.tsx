@@ -240,7 +240,12 @@ export default function RoadAssistApp() {
 
     const loadAll = async () => {
       const [provRes, ordRes, notifRes] = await Promise.all([
-        supabase.from('ra_users').select('*').eq('role', 'master').order('rating', { ascending: false }),
+        supabase
+          .from('ra_users')
+          .select('*')
+          .eq('role', 'master')
+          .eq('is_verified', true)
+          .order('rating', { ascending: false }),
         supabase.from('ra_orders').select('*').order('created_at', { ascending: false }).limit(80),
         supabase
           .from('ra_notifications')
@@ -302,7 +307,7 @@ export default function RoadAssistApp() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'ra_users' }, (payload) => {
         if (payload.eventType === 'INSERT') {
           const u = payload.new as RAUser;
-          if (u.role === 'master') {
+          if (u.role === 'master' && u.is_verified) {
             setProviders((prev) => (prev.some((p) => p.id === u.id) ? prev : [u, ...prev]));
           }
         } else if (payload.eventType === 'UPDATE') {
@@ -311,9 +316,13 @@ export default function RoadAssistApp() {
             setCurrentUser(u);
           }
           if (u.role === 'master') {
-            setProviders((prev) =>
-              prev.some((p) => p.id === u.id) ? prev.map((p) => (p.id === u.id ? u : p)) : [u, ...prev]
-            );
+            if (u.is_verified) {
+              setProviders((prev) =>
+                prev.some((p) => p.id === u.id) ? prev.map((p) => (p.id === u.id ? u : p)) : [u, ...prev]
+              );
+            } else {
+              setProviders((prev) => prev.filter((p) => p.id !== u.id));
+            }
           }
         } else if (payload.eventType === 'DELETE') {
           const oldId = (payload.old as { id?: string })?.id;
