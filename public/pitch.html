@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AvtoYordam — Питч-презентация стартапа (Ташкент)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --burgundy-dark: #580C24;
+      --burgundy: #6B0F2B;
+      --crimson: #9F1239;
+      --crimson-soft: #FFF1F3;
+      --crimson-border: #FECDD3;
+      --ink: #111318;
+      --ink-muted: #525866;
+      --canvas: #F6F7F9;
+      --surface: #FFFFFF;
+      --border: #E5E7EB;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #0F1116;
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      color: var(--ink);
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .deck-viewport {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .slide-stage {
+      width: 100%;
+      max-width: 1280px;
+      aspect-ratio: 16 / 9;
+      max-height: calc(100vh - 88px);
+      background: var(--canvas);
+      border-radius: 24px;
+      overflow: hidden;
+      position: relative;
+      box-shadow: 0 32px 80px rgba(0, 0, 0, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .slide {
+      position: absolute;
+      inset: 0;
+      padding: 46px 56px 56px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateX(24px);
+      transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1), transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .slide.active {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(0);
+    }
+
+    .slide.dark {
+      background: linear-gradient(135deg, #4E0A20 0%, #6B0F2B 52%, #881337 100%);
+      color: #FFFFFF;
+    }
+
+    .slide-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 22px;
+    }
+
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 15px;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-mark img {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      object-fit: cover;
+      background: #FFFFFF;
+      padding: 2px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      background: var(--crimson-soft);
+      color: var(--crimson);
+      border: 1px solid var(--crimson-border);
+    }
+
+    .slide.dark .pill {
+      background: rgba(255, 255, 255, 0.14);
+      color: #FFFFFF;
+      border-color: rgba(255, 255, 255, 0.22);
+    }
+
+    .mono {
+      font-family: 'JetBrains Mono', monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    h1 {
+      font-size: clamp(32px, 3.6vw, 52px);
+      font-weight: 800;
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+    }
+
+    h2 {
+      font-size: clamp(24px, 2.5vw, 36px);
+      font-weight: 800;
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+    }
+
+    .lead {
+      font-size: clamp(14px, 1.3vw, 18px);
+      line-height: 1.55;
+      color: var(--ink-muted);
+    }
+
+    .slide.dark .lead {
+      color: rgba(255, 255, 255, 0.84);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.12fr 0.88fr;
+      gap: 36px;
+      align-items: center;
+      flex: 1;
+    }
+
+    .grid-2-eq {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 28px;
+      align-items: stretch;
+      flex: 1;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+      flex: 1;
+      align-content: center;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 22px 24px;
+      box-shadow: 0 6px 20px rgba(17, 19, 24, 0.04);
+    }
+
+    .card-crimson {
+      background: var(--crimson);
+      color: #FFFFFF;
+      border-radius: 20px;
+      padding: 22px 24px;
+      box-shadow: 0 14px 32px rgba(159, 18, 57, 0.24);
+    }
+
+    .card-dark {
+      background: var(--ink);
+      color: #FFFFFF;
+      border-radius: 20px;
+      padding: 22px 24px;
+    }
+
+    .metric-big {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: clamp(28px, 2.8vw, 42px);
+      font-weight: 700;
+      color: var(--crimson);
+      line-height: 1.05;
+    }
+
+    .card-crimson .metric-big,
+    .card-dark .metric-big {
+      color: #FFFFFF;
+    }
+
+    .list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin-top: 14px;
+    }
+
+    .list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 14.5px;
+      line-height: 1.45;
+      color: var(--ink);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--crimson);
+      margin-top: 7px;
+      flex-shrink: 0;
+    }
+
+    /* Phone Frame Mockup */
+    .phone-frame {
+      width: 270px;
+      height: 500px;
+      margin: 0 auto;
+      background: #111318;
+      border-radius: 38px;
+      padding: 10px;
+      box-shadow: 0 24px 54px rgba(17, 19, 24, 0.28);
+      border: 2px solid rgba(255, 255, 255, 0.14);
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .phone-screen {
+      flex: 1;
+      border-radius: 28px;
+      overflow: hidden;
+      background: #F6F7F9;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .phone-screen iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+
+    .slide-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin-top: 16px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .slide.dark .slide-foot {
+      color: rgba(255, 255, 255, 0.65);
+      border-top-color: rgba(255, 255, 255, 0.14);
+    }
+
+    /* Bottom Navigation Bar */
+    .controls {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      background: rgba(17, 19, 24, 0.92);
+      backdrop-filter: blur(12px);
+      padding: 8px 16px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #FFFFFF;
+      z-index: 50;
+    }
+
+    .controls button {
+      background: rgba(255, 255, 255, 0.12);
+      color: #FFFFFF;
+      border: 0;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 150ms ease;
+    }
+
+    .controls button:hover {
+      background: var(--crimson);
+    }
+
+    .dots {
+      display: flex;
+      gap: 6px;
+    }
+
+    .dot-nav {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.28);
+      cursor: pointer;
+      transition: all 200ms ease;
+    }
+
+    .dot-nav.active {
+      width: 22px;
+      background: #FDA4AF;
+    }
+
+    .badge-step {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 10px;
+      background: var(--crimson);
+      color: #FFFFFF;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 13px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .cta-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 14px;
+      background: #FFFFFF;
+      color: var(--burgundy);
+      font-weight: 800;
+      font-size: 14px;
+      text-decoration: none;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+    }
+
+    @media print {
+      body { background: #FFFFFF; overflow: visible; }
+      .controls { display: none !important; }
+      .deck-viewport { display: block; padding: 0; height: auto; }
+      .slide-stage { max-width: none; max-height: none; aspect-ratio: auto; box-shadow: none; border-radius: 0; }
+      .slide { position: relative; opacity: 1; transform: none; page-break-after: always; min-height: 100vh; }
+    }
+  </style>
+</head>
+<body>
+  <div class="deck-viewport">
+    <div class="slide-stage">
+
+      <!-- SLIDE 1: COVER -->
+      <section class="slide dark active">
+        <div class="slide-top">
+          <div class="brand-mark">
+            <img src="/logo-avtoyordam.jpg" alt="AvtoYordam" />
+            <span>AvtoYordam · Tashkent</span>
+          </div>
+          <span class="pill">Telegram Mini App · 24/7</span>
+        </div>
+
+        <div class="grid-2">
+          <div style="display:flex; flex-direction:column; gap:20px;">
+            <span class="pill" style="width:fit-content;">Питч стартапа · 5 минут</span>
+            <h1>Экстренная автопомощь в Ташкенте за 12 минут</h1>
+            <p class="lead">
+              Эвакуатор, выездной механик, автоэлектрик, запуск АКБ, шиномонтаж и топливо —
+              с фиксированной ценой до вызова, картой СТО и видеодиагностикой прямо внутри Telegram.
+            </p>
+            <div style="display:flex; gap:12px; flex-wrap:wrap; margin-top:6px;">
+              <a class="cta-btn" href="https://t.me/RoadAssistTashkentBot" target="_blank">
+                @RoadAssistTashkentBot →
+              </a>
+              <div style="padding:12px 18px; border-radius:14px; background:rgba(255,255,255,0.12); border:1px solid rgba(255,255,255,0.2); font-size:13.5px; font-weight:700;">
+                Без скачивания · Живой прототип
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex; align-items:center; justify-content:center;">
+            <div style="background:#FFFFFF; padding:34px; border-radius:32px; box-shadow:0 24px 60px rgba(0,0,0,0.32); text-align:center; width:310px;">
+              <img src="/logo-avtoyordam.jpg" alt="AvtoYordam Logo" style="width:230px; height:230px; object-fit:contain;" />
+              <div style="margin-top:10px; font-size:12px; font-weight:700; color:#6B0F2B; letter-spacing:0.06em; text-transform:uppercase;">
+                Умная помощь на дороге
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>AvtoYordam · RoadAssist Tashkent</span>
+          <span class="mono">01 / 08 · 0:00–0:25</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 2: PROBLEM -->
+      <section class="slide">
+        <div class="slide-top">
+          <div class="brand-mark">
+            <img src="/logo-avtoyordam.jpg" alt="AvtoYordam" />
+            <span>AvtoYordam</span>
+          </div>
+          <span class="pill">01 · Проблема</span>
+        </div>
+
+        <div style="margin-bottom:20px;">
+          <h2>Когда машина встала в Ташкенте — водитель остаётся один</h2>
+          <p class="lead" style="margin-top:6px;">
+            Сейчас помощь ищут через OLX, Telegram-чаты и обзвон знакомых. Нет ни цены, ни времени подачи, ни гарантий.
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="metric-big">40–60 мин</div>
+            <div style="font-weight:800; font-size:16px; margin-top:10px;">Потеря времени и стресс</div>
+            <p class="lead" style="font-size:13.5px; margin-top:8px;">
+              Обзвон 5–10 номеров на OLX, объяснение локации на словах («рядом с кругом»), непонятно, когда приедет мастер.
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="metric-big">×2 цена</div>
+            <div style="font-weight:800; font-size:16px; margin-top:10px;">Непрозрачный тариф на месте</div>
+            <p class="lead" style="font-size:13.5px; margin-top:8px;">
+              По телефону говорят «договоримся», а на месте накручивают за АКПП, гибрид BYD, ночь или выезд за МКАД.
+            </p>
+          </div>
+
+          <div class="card-dark">
+            <div class="metric-big">0 гарантий</div>
+            <div style="font-weight:800; font-size:16px; margin-top:10px;">Риск повредить авто</div>
+            <p style="font-size:13.5px; margin-top:8px; color:rgba(255,255,255,0.78); line-height:1.5;">
+              Нет рейтинга, нет чека и истории работ. Неправильная погрузка электромобиля или АКПП обходится дороже эвакуатора.
+            </p>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Подтверждено интервью с водителями Ташкента (Cobalt, Gentra, BYD, Kia)</span>
+          <span class="mono">02 / 08 · 0:25–1:15</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 3: SOLUTION + APP SCREEN -->
+      <section class="slide">
+        <div class="slide-top">
+          <div class="brand-mark">
+            <img src="/logo-avtoyordam.jpg" alt="AvtoYordam" />
+            <span>AvtoYordam</span>
+          </div>
+          <span class="pill">02 · Решение</span>
+        </div>
+
+        <div class="grid-2">
+          <div style="display:flex; flex-direction:column; gap:14px;">
+            <h2>«Яндекс Go» для экстренной автопомощи и СТО</h2>
+            <p class="lead">
+              Водитель открывает бот в Telegram, двигает пин на карте и за 20 секунд видит точную цену, время подачи и проверенного мастера.
+            </p>
+            <ul class="list">
+              <li><span class="dot"></span><div><strong>6 услуг в одном окне:</strong> эвакуатор (с точкой B до СТО), механик, автоэлектрик, запуск АКБ, шиномонтаж, подвоз топлива.</div></li>
+              <li><span class="dot"></span><div><strong>Фиксированный расчёт до вызова:</strong> учитывает АКПП/гибрид, заблокированные колёса, детали и трассу заранее.</div></li>
+              <li><span class="dot"></span><div><strong>Интерактивная карта 16 СТО Ташкента:</strong> умная кластеризация, рейтинг и эвакуация до выбранного сервиса в 1 клик.</div></li>
+              <li><span class="dot"></span><div><strong>Срочно или по записи:</strong> можно запланировать замену АКБ/масла на завтра, не блокируя срочные вызовы.</div></li>
+            </ul>
+          </div>
+
+          <div class="phone-frame">
+            <div class="phone-screen">
+              <iframe src="https://roadassist-tashkent.vercel.app" title="AvtoYordam Live Preview"></iframe>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Живой интерфейс справа — работает прямо внутри презентации</span>
+          <span class="mono">03 / 08 · 1:15–2:00</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 4: KEY DIFFERENTIATORS -->
+      <section class="slide">
+        <div class="slide-top">
+          <div class="brand-mark">
+            <img src="/logo-avtoyordam.jpg" alt="AvtoYordam" />
+            <span>AvtoYordam</span>
+          </div>
+          <span class="pill">03 · Чем лучше аналогов</span>
+        </div>
+
+        <div style="margin-bottom:18px;">
+          <h2>Технологии, которых нет у частников и OLX</h2>
+        </div>
+
+        <div class="grid-2-eq">
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+                <span class="badge-step">01</span>
+                <strong style="font-size:17px;">ИИ-Диагност + Живой видеозвонок мастеру</strong>
+              </div>
+              <p class="lead" style="font-size:14px;">
+                Бесплатный ИИ-бот определяет тип поломки по симптомам. А по подписке клиент звонит реальному мастеру по аудио/видео с фонариком и показывает подкапотное пространство до выезда.
+              </p>
+            </div>
+            <div style="margin-top:14px; padding:10px 14px; border-radius:12px; background:var(--crimson-soft); color:var(--crimson); font-size:12.5px; font-weight:700;">
+              Чат с фото, редактированием и мгновенной доставкой
+            </div>
+          </div>
+
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+                <span class="badge-step">02</span>
+                <strong style="font-size:17px;">Цифровая сервисная книжка и рейтинг</strong>
+              </div>
+              <p class="lead" style="font-size:14px;">
+                После каждого заказа в истории клиента фиксируются работы, детали, авто и фото результата. У мастера автоматически растёт счётчик обслуженных машин и честный рейтинг.
+              </p>
+            </div>
+            <div style="margin-top:14px; padding:10px 14px; border-radius:12px; background:#F1F5F9; color:var(--ink); font-size:12.5px; font-weight:700;">
+              Повышает доверие и ценность авто при перепродаже
+            </div>
+          </div>
+
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+                <span class="badge-step">03</span>
+                <strong style="font-size:17px;">Профессиональный кабинет мастера</strong>
+              </div>
+              <p class="lead" style="font-size:14px;">
+                Кнопка выхода/ухода с линии с удержанием 5 секунд (защита от случайных нажатий и блокировка при активном заказе), до 3 заказов в работе и отдельная очередь броней.
+              </p>
+            </div>
+          </div>
+
+          <div class="card-crimson" style="display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+                <span class="badge-step" style="background:rgba(255,255,255,0.2);">04</span>
+                <strong style="font-size:17px;">Запуск в 1 клик в Telegram</strong>
+              </div>
+              <p style="font-size:14px; line-height:1.5; color:rgba(255,255,255,0.88);">
+                В Узбекистане Telegram установлен у 90%+ водителей. Не нужно скачивать тяжёлое приложение на трассе с плохим интернетом — Mini App открывается за 1 секунду.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Стек прототипа: Next.js 15 · Supabase Postgres + Realtime · Leaflet · WebRTC · Vercel</span>
+          <span class="mono">04 / 08 · 2:00–2:50</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 5: LIVE DEMO -->
+      <section class="slide dark">
+        <div class="slide-top">
+          <div class="brand-mark">
+            <img src="/logo-avtoyordam.jpg" alt="AvtoYordam" />
+            <span>AvtoYordam</span>
+          </div>
+          <span class="pill">04 · Живой прототип</span>
+        </div>
+
+        <div class="grid-2">
+          <div style="display:flex; flex-direction:column; gap:16px;">
+            <h1>Живое демо на двух телефонах</h1>
+            <p class="lead">
+              Не кликабельный макет, а реальный облачный продукт с синхронизацией между устройствами в реальном времени.
+            </p>
+            <div style="display:flex; flex-direction:column; gap:10px; margin-top:6px;">
+              <div style="display:flex; gap:12px; align-items:center; padding:12px 16px; border-radius:14px; background:rgba(255,255,255,0.1);">
+                <span class="mono" style="font-weight:700; color:#FDA4AF;">01</span>
+                <span style="font-size:14px;">Водитель ставит точку на карте, выбирает услугу и видит точную цену</span>
+              </div>
+              <div style="display:flex; gap:12px; align-items:center; padding:12px 16px; border-radius:14px; background:rgba(255,255,255,0.1);">
+                <span class="mono" style="font-weight:700; color:#FDA4AF;">02</span>
+                <span style="font-size:14px;">Мастер на втором телефоне мгновенно получает и принимает заказ</span>
+              </div>
+              <div style="display:flex; gap:12px; align-items:center; padding:12px 16px; border-radius:14px; background:rgba(255,255,255,0.1);">
+                <span class="mono" style="font-weight:700; color:#FDA4AF;">03</span>
+                <span style="font-size:14px;">Обмен фото в чате, маршрут OSRM, завершение и запись в сервисную книжку</span>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex; flex-direction:column; align-items:center; gap:16px;">
+            <div style="background:#FFFFFF; color:var(--ink); border-radius:24px; padding:26px; width:100%; max-width:340px; text-align:center; box-shadow:0 24px 50px rgba(0,0,0,0.3);">
+              <div style="font-size:12px; font-weight:800; text-transform:uppercase; color:var(--crimson); letter-spacing:0.06em;">
+                Работает прямо сейчас
+              </div>
+              <div class="mono" style="font-size:17px; font-weight:700; margin-top:10px; color:var(--ink);">
+                @RoadAssistTashkentBot
+              </div>
+              <div style="font-size:12.5px; color:var(--ink-muted); margin-top:6px;">
+                roadassist-tashkent.vercel.app
+              </div>
+              <a href="https://roadassist-tashkent.vercel.app" target="_blank" style="display:block; margin-top:18px; padding:12px; border-radius:14px; background:var(--crimson); color:#FFFFFF; font-weight:800; font-size:14px; text-decoration:none;">
+                Открыть живой прототип →
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Демонстрация в Telegram Mini App · 2 реальных аккаунта</span>
+          <span class="mono">05 / 08 · 2:50–3:35</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 6: MARKET & DEMAND -->
+      <section class="slide">
+        <div class="slide-top">
+          <div class="brand-mark">
+            <img src="/logo-avtoyordam.jpg" alt="AvtoYordam" />
+            <span>AvtoYordam</span>
+          </div>
+          <span class="pill">05 · Рынок и востребованность</span>
+        </div>
+
+        <div class="grid-2">
+          <div style="display:flex; flex-direction:column; gap:14px;">
+            <h2>Растущий автопарк и бум электромобилей в Ташкенте</h2>
+            <p class="lead" style="font-size:14.5px;">
+              В Узбекистане более 4 млн легковых авто, из них 850 000+ ездят в Ташкенте ежедневно. Резкий рост китайских гибридов и EV (BYD, Chery, Zeekr) усиливает спрос на профильных электриков и эвакуаторы с платформой.
+            </p>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:6px;">
+              <div class="card" style="padding:16px;">
+                <div class="metric-big" style="font-size:28px;">850K+</div>
+                <div style="font-size:12.5px; font-weight:700; color:var(--ink-muted); margin-top:4px;">Авто в Ташкенте (SAM)</div>
+              </div>
+              <div class="card" style="padding:16px;">
+                <div class="metric-big" style="font-size:28px;">180K сум</div>
+                <div style="font-size:12.5px; font-weight:700; color:var(--ink-muted); margin-top:4px;">Средний чек вызова</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="height:330px; display:flex; flex-direction:column;">
+            <div style="font-size:13.5px; font-weight:800; margin-bottom:10px;">
+              Прогноз заказов в месяц (Ташкент → Регионы)
+            </div>
+            <div style="flex:1; position:relative;">
+              <canvas id="marketChart"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Рынок автопомощи и выездного ТО в Узбекистане практически не оцифрован</span>
+          <span class="mono">06 / 08 · 3:35–4:10</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 7: BUSINESS MODEL & RETENTION -->
+      <section class="slide">
+        <div class="slide-top">
+          <div class="brand-mark">
+            <img src="/logo-avtoyordam.jpg" alt="AvtoYordam" />
+            <span>AvtoYordam</span>
+          </div>
+          <span class="pill">06 · Бизнес-модель и возвращаемость</span>
+        </div>
+
+        <div style="margin-bottom:18px;">
+          <h2>Понятная монетизация и повторные обращения</h2>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <span class="pill" style="margin-bottom:12px;">Транзакции</span>
+            <div class="metric-big">12%</div>
+            <div style="font-weight:800; font-size:15.5px; margin-top:8px;">Комиссия с заказа</div>
+            <p class="lead" style="font-size:13.5px; margin-top:8px;">
+              С каждого выполненного выезда. Мастер получает стабильный поток заявок рядом без трат на рекламу на OLX.
+            </p>
+          </div>
+
+          <div class="card-crimson">
+            <span class="pill" style="background:rgba(255,255,255,0.18); color:#FFF; border:0; margin-bottom:12px;">Подписки</span>
+            <div class="metric-big">49K / 99K</div>
+            <div style="font-weight:800; font-size:15.5px; margin-top:8px;">Pass и Master Pro (сум/мес)</div>
+            <p style="font-size:13.5px; margin-top:8px; color:rgba(255,255,255,0.88); line-height:1.45;">
+              Водителю: скидка до 25% + видеозвонки с живым мастером. Мастеру: комиссия 7% вместо 12% + VIP-заказы.
+            </p>
+          </div>
+
+          <div class="card">
+            <span class="pill" style="margin-bottom:12px;">Возвращаемость</span>
+            <div class="metric-big">4–6×/год</div>
+            <div style="font-weight:800; font-size:15.5px; margin-top:8px;">Не только аварии</div>
+            <p class="lead" style="font-size:13.5px; margin-top:8px;">
+              Плановая замена масла, АКБ, сезонный шиномонтаж, цифровая сервисная книжка и B2B-контракты с таксопарками.
+            </p>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span>Интеграция оплат Узбекистана: Payme · Click · Uzum · Наличные</span>
+          <span class="mono">07 / 08 · 4:10–4:40</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 8: ROADMAP & CLOSING -->
+      <section class="slide dark">
+        <div class="slide-top">
+          <div class="brand-mark">
+            <img src="/logo-avtoyordam.jpg" alt="AvtoYordam" />
+            <span>AvtoYordam</span>
+          </div>
+          <span class="pill">07 · План развития</span>
+        </div>
+
+        <div style="margin-bottom:18px;">
+          <h2>От Ташкента до всей страны за 12 месяцев</h2>
+        </div>
+
+        <div class="grid-3">
+          <div style="background:rgba(255,255,255,0.1); border:1px solid rgba(255,255,255,0.16); border-radius:20px; padding:22px;">
+            <div class="mono" style="color:#FDA4AF; font-weight:700; font-size:13px;">ЭТАП 1 · МЕСЯЦ 1–2</div>
+            <div style="font-size:18px; font-weight:800; margin-top:8px;">Пилот в Ташкенте</div>
+            <p style="font-size:13.5px; color:rgba(255,255,255,0.82); margin-top:10px; line-height:1.5;">
+              Подключение первых 50 проверенных мастеров и эвакуаторов, запуск оплаты Payme/Click, цель — 1 000 выполненных заказов.
+            </p>
+          </div>
+
+          <div style="background:rgba(255,255,255,0.1); border:1px solid rgba(255,255,255,0.16); border-radius:20px; padding:22px;">
+            <div class="mono" style="color:#FDA4AF; font-weight:700; font-size:13px;">ЭТАП 2 · МЕСЯЦ 3–6</div>
+            <div style="font-size:18px; font-weight:800; margin-top:8px;">СТО-сеть и B2B</div>
+            <p style="font-size:13.5px; color:rgba(255,255,255,0.82); margin-top:10px; line-height:1.5;">
+              Партнёрство с СТО Ташкента, таксопарками и страховыми компаниями (включение AvtoYordam Pass в полис КАСКО/ОСАГО).
+            </p>
+          </div>
+
+          <div style="background:#FFFFFF; color:var(--ink); border-radius:20px; padding:22px;">
+            <div class="mono" style="color:var(--crimson); font-weight:700; font-size:13px;">ЭТАП 3 · МЕСЯЦ 6–12</div>
+            <div style="font-size:18px; font-weight:800; margin-top:8px;">Масштабирование</div>
+            <p style="font-size:13.5px; color:var(--ink-muted); margin-top:10px; line-height:1.5;">
+              Выход на трассы (Чимган, Чарвак, перевал Камчик) и в регионы: Самарканд, Бухара, Ферганская долина.
+            </p>
+          </div>
+        </div>
+
+        <div class="slide-foot">
+          <span style="font-weight:700; color:#FFFFFF;">Спасибо за внимание! Готовы ответить на вопросы жюри · @RoadAssistTashkentBot</span>
+          <span class="mono">08 / 08 · 4:40–5:00</span>
+        </div>
+      </section>
+
+    </div>
+  </div>
+
+  <!-- Navigation Controls -->
+  <div class="controls">
+    <button type="button" id="prevBtn">← Назад</button>
+    <div class="dots" id="dots"></div>
+    <span class="mono" id="counter" style="font-size:12px; color:#FDA4AF;">1 / 8</span>
+    <button type="button" id="nextBtn">Далее →</button>
+    <button type="button" id="fsBtn" title="Полный экран (F)">⛶</button>
+  </div>
+
+  <script>
+    const slides = Array.from(document.querySelectorAll('.slide'));
+    const dotsEl = document.getElementById('dots');
+    const counterEl = document.getElementById('counter');
+    let idx = 0;
+
+    slides.forEach((_, i) => {
+      const d = document.createElement('div');
+      d.className = 'dot-nav' + (i === 0 ? ' active' : '');
+      d.onclick = () => go(i);
+      dotsEl.appendChild(d);
+    });
+
+    function go(next) {
+      idx = Math.max(0, Math.min(slides.length - 1, next));
+      slides.forEach((s, i) => s.classList.toggle('active', i === idx));
+      Array.from(dotsEl.children).forEach((d, i) => d.classList.toggle('active', i === idx));
+      counterEl.textContent = `${idx + 1} / ${slides.length}`;
+    }
+
+    document.getElementById('prevBtn').onclick = () => go(idx - 1);
+    document.getElementById('nextBtn').onclick = () => go(idx + 1);
+    document.getElementById('fsBtn').onclick = () => {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+      else document.exitFullscreen?.();
+    };
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight' || e.key === ' ') go(idx + 1);
+      if (e.key === 'ArrowLeft') go(idx - 1);
+      if (e.key.toLowerCase() === 'f') document.getElementById('fsBtn').click();
+    });
+
+    // Market growth Chart.js
+    const ctx = document.getElementById('marketChart');
+    if (ctx && window.Chart) {
+      new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: ['Мес 1', 'Мес 2', 'Мес 4', 'Мес 6', 'Мес 9', 'Мес 12'],
+          datasets: [{
+            label: 'Заказов в месяц',
+            data: [350, 1000, 2800, 5500, 11000, 20000],
+            backgroundColor: ['#E5E7EB', '#FECDD3', '#FB7185', '#E11D48', '#9F1239', '#6B0F2B'],
+            borderRadius: 10,
+            borderSkipped: false,
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+          },
+          scales: {
+            y: {
+              beginAtZero: true,
+              grid: { color: '#ECEEF2' },
+              ticks: { font: { family: 'JetBrains Mono', size: 11 } }
+            },
+            x: {
+              grid: { display: false },
+              ticks: { font: { family: 'Plus Jakarta Sans', size: 11, weight: 'bold' } }
+            }
+          }
+        }
+      });
+    }
+  </script>
+</body>
+</html>
