@@ -299,13 +299,25 @@ export default function RoadAssistApp() {
           if (oldId) setOrders((prev) => prev.filter((o) => o.id !== oldId));
         }
       })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'ra_users' }, (payload) => {
-        const u = payload.new as RAUser;
-        if (u.id === currentUser.id) {
-          setCurrentUser(u);
-        }
-        if (u.role === 'master') {
-          setProviders((prev) => prev.map((p) => (p.id === u.id ? u : p)));
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ra_users' }, (payload) => {
+        if (payload.eventType === 'INSERT') {
+          const u = payload.new as RAUser;
+          if (u.role === 'master') {
+            setProviders((prev) => (prev.some((p) => p.id === u.id) ? prev : [u, ...prev]));
+          }
+        } else if (payload.eventType === 'UPDATE') {
+          const u = payload.new as RAUser;
+          if (u.id === currentUser.id) {
+            setCurrentUser(u);
+          }
+          if (u.role === 'master') {
+            setProviders((prev) =>
+              prev.some((p) => p.id === u.id) ? prev.map((p) => (p.id === u.id ? u : p)) : [u, ...prev]
+            );
+          }
+        } else if (payload.eventType === 'DELETE') {
+          const oldId = (payload.old as { id?: string })?.id;
+          if (oldId) setProviders((prev) => prev.filter((p) => p.id !== oldId));
         }
       })
       .on(
@@ -939,8 +951,8 @@ export default function RoadAssistApp() {
         </button>
       </div>
 
-      {/* FLOATING RIGHT MAP CONTROLS (Zoom + / - and Yandex-style GPS button above sheet) */}
-      <div className="absolute right-3 top-1/2 -translate-y-1/2 z-[450] flex flex-col gap-2">
+      {/* FLOATING RIGHT MAP ZOOM CONTROLS (+ / -) */}
+      <div className="absolute right-3 top-20 z-[450] flex flex-col gap-2">
         <button
           type="button"
           onClick={() => mapCtrlRef.current?.zoomIn()}
@@ -955,27 +967,7 @@ export default function RoadAssistApp() {
         >
           <Minus className="w-4.5 h-4.5" />
         </button>
-        <button
-          type="button"
-          onClick={handleLocateMe}
-          title="Моё местоположение"
-          className="w-10 h-10 rounded-full bg-white/95 border border-[#E5E7EB] shadow-md flex items-center justify-center text-[#9F1239] tap-scale"
-        >
-          <Navigation className="w-4.5 h-4.5" />
-        </button>
       </div>
-
-      {/* FLOATING LEFT CHAT BUTTON ABOVE SHEET */}
-      {showFloatingChatBtn && activeChatOrder && (
-        <button
-          type="button"
-          onClick={() => openOrderChat(activeChatOrder)}
-          className="absolute left-3 top-1/2 translate-y-6 z-[460] w-12 h-12 rounded-full bg-[#9F1239] text-white shadow-[0_8px_22px_rgba(159,18,57,0.38)] flex items-center justify-center tap-scale"
-          title="Открыть чат на весь экран"
-        >
-          <MessageCircle className="w-5 h-5" />
-        </button>
-      )}
 
       {/* TOAST NOTIFICATION */}
       {toast && (
@@ -1043,6 +1035,29 @@ export default function RoadAssistApp() {
       {/* ==================== BOTTOM SHEET: DRIVER ==================== */}
       {currentUser.role === 'driver' && !selectedSto && (
         <div className="absolute inset-x-0 bottom-0 z-[600] bg-white rounded-t-[26px] shadow-[0_-10px_36px_rgba(17,19,24,0.14)] border-t border-[#E5E7EB] max-h-[64%] flex flex-col">
+          {/* Docked Chat (left) & GPS Locate (right) ALWAYS 12px above sheet */}
+          <div className="sheet-dock-controls">
+            <div>
+              {showFloatingChatBtn && activeChatOrder && (
+                <button
+                  type="button"
+                  onClick={() => openOrderChat(activeChatOrder)}
+                  className="w-12 h-12 rounded-full bg-[#9F1239] text-white shadow-[0_8px_22px_rgba(159,18,57,0.38)] flex items-center justify-center tap-scale"
+                  title="Открыть чат на весь экран"
+                >
+                  <MessageCircle className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleLocateMe}
+              title="Моё местоположение"
+              className="w-11 h-11 rounded-full bg-white/95 border border-[#E5E7EB] shadow-md flex items-center justify-center text-[#9F1239] tap-scale"
+            >
+              <Navigation className="w-5 h-5" />
+            </button>
+          </div>
           <div className="w-10 h-1 rounded-full bg-[#D1D5DB] mx-auto my-2.5 shrink-0" />
 
           <div className="flex-1 overflow-y-auto clean-scroll px-4 pb-4 space-y-3.5">
@@ -1743,6 +1758,29 @@ export default function RoadAssistApp() {
       {/* ==================== BOTTOM SHEET: MASTER ==================== */}
       {currentUser.role === 'master' && !selectedSto && (
         <div className="absolute inset-x-0 bottom-0 z-[600] bg-white rounded-t-[26px] shadow-[0_-10px_36px_rgba(17,19,24,0.14)] border-t border-[#E5E7EB] max-h-[65%] flex flex-col">
+          {/* Docked Chat (left) & GPS Locate (right) ALWAYS 12px above sheet */}
+          <div className="sheet-dock-controls">
+            <div>
+              {showFloatingChatBtn && activeChatOrder && (
+                <button
+                  type="button"
+                  onClick={() => openOrderChat(activeChatOrder)}
+                  className="w-12 h-12 rounded-full bg-[#9F1239] text-white shadow-[0_8px_22px_rgba(159,18,57,0.38)] flex items-center justify-center tap-scale"
+                  title="Открыть чат на весь экран"
+                >
+                  <MessageCircle className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleLocateMe}
+              title="Моё местоположение"
+              className="w-11 h-11 rounded-full bg-white/95 border border-[#E5E7EB] shadow-md flex items-center justify-center text-[#9F1239] tap-scale"
+            >
+              <Navigation className="w-5 h-5" />
+            </button>
+          </div>
           <div className="w-10 h-1 rounded-full bg-[#D1D5DB] mx-auto my-2.5 shrink-0" />
 
           <div className="flex-1 overflow-y-auto clean-scroll px-4 pb-4 space-y-3">

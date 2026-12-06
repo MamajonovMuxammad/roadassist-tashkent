@@ -29,7 +29,7 @@ interface CallOverlayProps {
   onToast: (msg: string) => void;
 }
 
-type CallStatus = 'idle' | 'calling' | 'ringing' | 'connected';
+type CallStatus = 'idle' | 'calling' | 'ringing' | 'connecting' | 'connected';
 
 interface SignalPayload {
   type: 'offer' | 'answer' | 'ice' | 'hangup' | 'reject';
@@ -42,11 +42,34 @@ interface SignalPayload {
   candidate?: RTCIceCandidateInit;
 }
 
+// STUN + public TURN relays (UDP + TCP + 443) so mobile 4G/5G NATs in Uzbekistan connect reliably
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.relay.metered.ca:80' },
+    {
+      urls: 'turn:global.relay.metered.ca:80',
+      username: 'e8dd65b92f6dde431f82789a',
+      credential: '3X6hB7M7r0E3B9nN',
+    },
+    {
+      urls: 'turn:global.relay.metered.ca:80?transport=tcp',
+      username: 'e8dd65b92f6dde431f82789a',
+      credential: '3X6hB7M7r0E3B9nN',
+    },
+    {
+      urls: 'turn:global.relay.metered.ca:443',
+      username: 'e8dd65b92f6dde431f82789a',
+      credential: '3X6hB7M7r0E3B9nN',
+    },
+    {
+      urls: 'turns:global.relay.metered.ca:443?transport=tcp',
+      username: 'e8dd65b92f6dde431f82789a',
+      credential: '3X6hB7M7r0E3B9nN',
+    },
   ],
+  iceCandidatePoolSize: 10,
 };
 
 export default function CallOverlay({
@@ -57,14 +80,13 @@ export default function CallOverlay({
 }: CallOverlayProps) {
   const [status, setStatus] = useState<CallStatus>('idle');
   const [callMode, setCallMode] = useState<'audio' | 'video'>('audio');
-  const [peerId, setPeerId] = useState<string>('');
   const [peerName, setPeerName] = useState<string>('');
-  const [callId, setCallId] = useState<string>('');
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
 
   const [micMuted, setMicMuted] = useState(false);
   const [camOff, setCamOff] = useState(false);
-  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('environment');
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [torchOn, setTorchOn] = useState(false);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -78,17 +100,19 @@ export default function CallOverlay({
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
 
-  const statusRef = useRef(status);
+  const statusRef = useRef<CallStatus>(status);
   statusRef.current = status;
-  const callIdRef = useRef(callId);
-  callIdRef.current = callId;
-  const peerIdRef = useRef(peerId);
-  peerIdRef.current = peerId;
+  const callIdRef = useRef<string>('');
+  const peerIdRef = useRef<string>('');
+  const callModeRef = useRef<'audio' | 'video'>(callMode);
+  callModeRef.current = callMode;
 
   const cleanupCall = useCallback(() => {
     if (pcRef.current) {
       pcRef.current.onicecandidate = null;
       pcRef.current.ontrack = null;
+      pcRef.current.oniceconnectionstatechange = null;
+      pcRef.current.onconnectionstatechange = null;
       pcRef.current.close();
       pcRef.current = null;
     }
@@ -96,12 +120,19 @@ export default function CallOverlay({
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
     }
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+
     remoteStreamRef.current = null;
     pendingOfferRef.current = null;
     pendingIceRef.current = [];
+    callIdRef.current = '';
+    peerIdRef.current = '';
 
     setStatus('idle');
     setElapsedSec(0);
+    setHasRemoteVideo(false);
     setMicMuted(false);
     setCamOff(false);
     setTorchOn(false);
@@ -118,19 +149,32 @@ export default function CallOverlay({
 
   const attachStreamsToElements = useCallback(() => {
     if (localVideoRef.current && localStreamRef.current) {
-      localVideoRef.current.srcObject = localStreamRef.current;
+      if (localVideoRef.current.srcObject !== localStreamRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+      }
+      localVideoRef.current.play().catch(() => {});
     }
-    if (remoteVideoRef.current && remoteStreamRef.current) {
-      remoteVideoRef.current.srcObject = remoteStreamRef.current;
-    }
-    if (remoteAudioRef.current && remoteStreamRef.current) {
-      remoteAudioRef.current.srcObject = remoteStreamRef.current;
+
+    if (remoteStreamRef.current) {
+      if (callModeRef.current === 'video' && remoteVideoRef.current) {
+        if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
+          remoteVideoRef.current.srcObject = remoteStreamRef.current;
+        }
+        remoteVideoRef.current.muted = false;
+        remoteVideoRef.current.play().catch(() => {});
+      } else if (callModeRef.current === 'audio' && remoteAudioRef.current) {
+        if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
+          remoteAudioRef.current.srcObject = remoteStreamRef.current;
+        }
+        remoteAudioRef.current.muted = false;
+        remoteAudioRef.current.play().catch(() => {});
+      }
     }
   }, []);
 
   useEffect(() => {
     attachStreamsToElements();
-  }, [status, callMode, attachStreamsToElements]);
+  }, [status, callMode, hasRemoteVideo, attachStreamsToElements]);
 
   // Call duration timer
   useEffect(() => {
@@ -146,9 +190,15 @@ export default function CallOverlay({
       remoteStreamRef.current = remoteStream;
 
       pc.ontrack = (event) => {
-        event.streams[0]?.getTracks().forEach((track) => {
-          remoteStream.addTrack(track);
-        });
+        if (event.streams && event.streams[0]) {
+          remoteStreamRef.current = event.streams[0];
+          event.streams[0].getTracks().forEach((tr) => {
+            if (tr.kind === 'video') setHasRemoteVideo(true);
+          });
+        } else if (event.track) {
+          remoteStream.addTrack(event.track);
+          if (event.track.kind === 'video') setHasRemoteVideo(true);
+        }
         attachStreamsToElements();
       };
 
@@ -166,10 +216,22 @@ export default function CallOverlay({
         }
       };
 
+      pc.oniceconnectionstatechange = () => {
+        const st = pc.iceConnectionState;
+        if (st === 'connected' || st === 'completed') {
+          setStatus('connected');
+          attachStreamsToElements();
+        } else if (st === 'failed') {
+          onToast('Не удалось установить аудио/видео соединение. Попробуйте ещё раз.');
+          cleanupCall();
+        }
+      };
+
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected') {
           setStatus('connected');
-        } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+          attachStreamsToElements();
+        } else if (pc.connectionState === 'failed') {
           onToast('Соединение звонка прервано');
           cleanupCall();
         }
@@ -203,23 +265,28 @@ export default function CallOverlay({
           });
           return;
         }
+        // Set refs synchronously so incoming ICE candidates are NEVER dropped!
         pendingOfferRef.current = sig;
         pendingIceRef.current = [];
-        setCallId(sig.callId);
-        setPeerId(sig.fromUserId);
+        callIdRef.current = sig.callId;
+        peerIdRef.current = sig.fromUserId;
+        callModeRef.current = sig.mode;
+
         setPeerName(sig.fromName);
         setCallMode(sig.mode);
         setStatus('ringing');
       } else if (sig.type === 'answer') {
         if (sig.callId !== callIdRef.current || !pcRef.current || !sig.sdp) return;
+        setStatus('connecting');
         await pcRef.current.setRemoteDescription(new RTCSessionDescription(sig.sdp));
         for (const c of pendingIceRef.current) {
           await pcRef.current.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
         }
         pendingIceRef.current = [];
-        setStatus('connected');
+        attachStreamsToElements();
       } else if (sig.type === 'ice') {
-        if (sig.callId !== callIdRef.current || !sig.candidate) return;
+        const expectedId = callIdRef.current || pendingOfferRef.current?.callId;
+        if (!expectedId || sig.callId !== expectedId || !sig.candidate) return;
         if (pcRef.current && pcRef.current.remoteDescription) {
           await pcRef.current.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});
         } else {
@@ -243,7 +310,7 @@ export default function CallOverlay({
       supabase.removeChannel(ch);
       channelRef.current = null;
     };
-  }, [cleanupCall, currentUser.full_name, currentUser.id, onToast, sendSignal]);
+  }, [attachStreamsToElements, cleanupCall, currentUser.full_name, currentUser.id, onToast, sendSignal]);
 
   // Start outgoing call when requested
   useEffect(() => {
@@ -253,16 +320,22 @@ export default function CallOverlay({
       try {
         const isVideo = outgoingRequest.mode === 'video';
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: isVideo ? { facingMode: 'environment' } : false,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: isVideo ? { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } : false,
         });
         localStreamRef.current = stream;
 
-        setCallId(outgoingRequest.callId);
-        setPeerId(outgoingRequest.targetUserId);
+        callIdRef.current = outgoingRequest.callId;
+        peerIdRef.current = outgoingRequest.targetUserId;
+        callModeRef.current = outgoingRequest.mode;
+
         setPeerName(outgoingRequest.targetName);
         setCallMode(outgoingRequest.mode);
-        setFacingMode('environment');
+        setFacingMode('user');
         setStatus('calling');
 
         const pc = createPeerConnection(
@@ -272,7 +345,10 @@ export default function CallOverlay({
         );
         stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
-        const offer = await pc.createOffer();
+        const offer = await pc.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: isVideo,
+        });
         await pc.setLocalDescription(offer);
 
         sendSignal({
@@ -308,10 +384,15 @@ export default function CallOverlay({
     if (!offerSig || !offerSig.sdp) return;
 
     try {
+      setStatus('connecting');
       const isVideo = offerSig.mode === 'video';
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: isVideo ? { facingMode: 'environment' } : false,
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: isVideo ? { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } : false,
       });
       localStreamRef.current = stream;
 
@@ -337,7 +418,6 @@ export default function CallOverlay({
         sdp: answer,
       });
 
-      setStatus('connected');
       attachStreamsToElements();
     } catch {
       onToast('Не удалось получить доступ к камере/микрофону');
@@ -368,7 +448,7 @@ export default function CallOverlay({
         fromUserId: currentUser.id,
         fromName: currentUser.full_name,
         toUserId: peerIdRef.current,
-        mode: callMode,
+        mode: callModeRef.current,
       });
     }
     cleanupCall();
@@ -393,7 +473,7 @@ export default function CallOverlay({
     const nextFacing = facingMode === 'environment' ? 'user' : 'environment';
     try {
       const newStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { exact: nextFacing } },
+        video: { facingMode: { ideal: nextFacing }, width: { ideal: 640 }, height: { ideal: 480 } },
         audio: false,
       });
       const newTrack = newStream.getVideoTracks()[0];
@@ -428,7 +508,7 @@ export default function CallOverlay({
       });
       setTorchOn(next);
     } catch {
-      onToast('Фонарик поддерживается только на тыловой камере телефона');
+      onToast('Фонарик работает только на тыловой камере — сначала переключите камеру');
     }
   };
 
@@ -439,15 +519,16 @@ export default function CallOverlay({
 
   return (
     <div className="fixed inset-0 z-[1800] bg-[#111318] text-white flex flex-col justify-between">
-      {/* Hidden audio element for audio calls */}
-      <audio ref={remoteAudioRef} autoPlay playsInline />
+      {/* Audio-only remote stream element */}
+      {callMode === 'audio' && <audio ref={remoteAudioRef} autoPlay playsInline />}
 
-      {/* Fullscreen Remote Video */}
+      {/* Fullscreen Remote Video (includes remote audio track!) */}
       {callMode === 'video' && (
         <video
           ref={remoteVideoRef}
           autoPlay
           playsInline
+          onClick={() => remoteVideoRef.current?.play().catch(() => {})}
           className="absolute inset-0 w-full h-full object-cover bg-[#111318]"
         />
       )}
@@ -466,7 +547,7 @@ export default function CallOverlay({
       )}
 
       {/* Top Info Overlay */}
-      <div className="relative z-10 pt-10 px-6 text-center bg-gradient-to-b from-black/75 via-black/35 to-transparent pb-12">
+      <div className="relative z-10 pt-10 px-6 text-center bg-gradient-to-b from-black/75 via-black/35 to-transparent pb-12 pointer-events-none">
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 backdrop-blur-md text-[11px] font-bold uppercase tracking-wider mb-3">
           {callMode === 'video' ? <Video className="w-3.5 h-3.5" /> : <Phone className="w-3.5 h-3.5" />}
           {callMode === 'video' ? 'Видеозвонок · RoadAssist' : 'Аудиозвонок · RoadAssist'}
@@ -475,6 +556,7 @@ export default function CallOverlay({
         <p className="text-[13.5px] font-semibold text-white/80 mt-1">
           {status === 'ringing' && 'Входящий звонок по интернету...'}
           {status === 'calling' && 'Вызов... ожидаем ответа'}
+          {status === 'connecting' && 'Подключение аудио и видео...'}
           {status === 'connected' && `${mins}:${secs}`}
         </p>
       </div>
@@ -524,7 +606,7 @@ export default function CallOverlay({
               type="button"
               onClick={toggleMic}
               title="Микрофон"
-              className={`w-13 h-13 p-3.5 rounded-full flex items-center justify-center transition tap-scale ${
+              className={`p-3.5 rounded-full flex items-center justify-center transition tap-scale ${
                 micMuted ? 'bg-white text-[#111318]' : 'bg-white/15 backdrop-blur-md text-white'
               }`}
             >
