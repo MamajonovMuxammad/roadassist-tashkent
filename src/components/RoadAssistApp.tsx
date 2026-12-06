@@ -587,9 +587,14 @@ export default function RoadAssistApp() {
           ? await fetchRoadRoute(pickupLat, pickupLng, destLat, destLng)
           : [];
 
+      const nextSeq = Math.floor(4100 + (Date.now() % 5800));
+      const newOrderId = `RA-${nextSeq}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+
       const { data, error } = await supabase
         .from('ra_orders')
         .insert({
+          id: newOrderId,
+          seq: nextSeq,
           driver_id: currentUser.id,
           status: 'searching',
           is_scheduled: isScheduledBooking,
