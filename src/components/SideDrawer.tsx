@@ -38,12 +38,20 @@ export type DrawerSection =
   | null
   | 'profile'
   | 'consult'
+  | 'chats'
   | 'scheduled'
   | 'history'
   | 'notifications'
   | 'payment'
   | 'settings'
   | 'support';
+
+export interface MasterConsultThread {
+  channelId: string;
+  clientId: string;
+  clientName: string;
+  lastText: string;
+}
 
 interface SideDrawerProps {
   open: boolean;
@@ -53,12 +61,14 @@ interface SideDrawerProps {
   currentUser: RAUser;
   providers: RAUser[];
   orders: RAOrder[];
+  consultThreads: MasterConsultThread[];
   notifications: RANotification[];
   onMarkNotificationsRead: () => void;
   onUpdateProfile: (patch: Partial<RAUser>) => Promise<void>;
   onOpenPromo: () => void;
   onOpenOrderChat: (order: RAOrder) => void;
   onOpenConsultChat: (master: RAUser) => void;
+  onOpenMasterConsultThread: (thread: MasterConsultThread) => void;
   onStartCall: (mode: 'audio' | 'video', targetUserId: string, targetName: string) => void;
   onSelectServiceFromAi: (serviceId: string) => void;
   onCancelScheduledOrder: (orderId: string) => void;
@@ -83,12 +93,14 @@ export default function SideDrawer({
   currentUser,
   providers,
   orders,
+  consultThreads,
   notifications,
   onMarkNotificationsRead,
   onUpdateProfile,
   onOpenPromo,
   onOpenOrderChat,
   onOpenConsultChat,
+  onOpenMasterConsultThread,
   onStartCall,
   onSelectServiceFromAi,
   onCancelScheduledOrder,
@@ -175,6 +187,7 @@ export default function SideDrawer({
   const sectionTitleMap: Record<Exclude<DrawerSection, null>, string> = {
     profile: 'Профиль',
     consult: 'Консультирование',
+    chats: 'Чаты с клиентами',
     scheduled: 'Запланированные',
     history: 'История обслуживания',
     notifications: 'Уведомления',
@@ -284,12 +297,39 @@ export default function SideDrawer({
                     }
                     onClick={() => onSelectSection('profile')}
                   />
-                  <DrawerMenuItem
-                    icon={<MessageSquareHeart className="w-4.5 h-4.5" />}
-                    label="Консультирование"
-                    sub="ИИ-Диагност и звонок живому мастеру"
-                    onClick={() => onSelectSection('consult')}
-                  />
+                  {currentUser.role === 'master' ? (
+                    <DrawerMenuItem
+                      icon={<MessageCircle className="w-4.5 h-4.5" />}
+                      label="Чаты"
+                      sub="Переписка, фото и звонки с клиентами"
+                      badge={
+                        consultThreads.length +
+                          orders.filter(
+                            (o) =>
+                              o.master_id === currentUser.id &&
+                              ['scheduled', 'accepted', 'en_route', 'arrived'].includes(o.status)
+                          ).length >
+                        0
+                          ? String(
+                              consultThreads.length +
+                                orders.filter(
+                                  (o) =>
+                                    o.master_id === currentUser.id &&
+                                    ['scheduled', 'accepted', 'en_route', 'arrived'].includes(o.status)
+                                ).length
+                            )
+                          : undefined
+                      }
+                      onClick={() => onSelectSection('chats')}
+                    />
+                  ) : (
+                    <DrawerMenuItem
+                      icon={<MessageSquareHeart className="w-4.5 h-4.5" />}
+                      label="Консультирование"
+                      sub="ИИ-Диагност и звонок живому мастеру"
+                      onClick={() => onSelectSection('consult')}
+                    />
+                  )}
                   <DrawerMenuItem
                     icon={<CalendarClock className="w-4.5 h-4.5" />}
                     label="Запланированные заказы"
@@ -432,6 +472,78 @@ export default function SideDrawer({
                       ))
                     )}
                   </div>
+                )}
+              </div>
+            )}
+
+            {/* MASTER CHATS SECTION */}
+            {section === 'chats' && currentUser.role === 'master' && (
+              <div className="space-y-3">
+                {consultThreads.length === 0 &&
+                orders.filter(
+                  (o) =>
+                    o.master_id === currentUser.id &&
+                    ['scheduled', 'accepted', 'en_route', 'arrived'].includes(o.status)
+                ).length === 0 ? (
+                  <div className="bg-white rounded-2xl p-6 border border-[#E5E7EB] text-center text-[13px] text-[#525866]">
+                    Активных чатов пока нет. Как только клиент напишет вам или вы примете заказ — чат сразу появится здесь.
+                  </div>
+                ) : (
+                  <>
+                    {orders
+                      .filter(
+                        (o) =>
+                          o.master_id === currentUser.id &&
+                          ['scheduled', 'accepted', 'en_route', 'arrived'].includes(o.status)
+                      )
+                      .map((o) => (
+                        <button
+                          key={o.id}
+                          type="button"
+                          onClick={() => onOpenOrderChat(o)}
+                          className="w-full bg-white rounded-2xl p-3.5 border border-[#E5E7EB] flex items-center justify-between gap-3 text-left hover:border-[#9F1239] transition tap-scale"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-10 h-10 rounded-full bg-[#9F1239] text-white font-extrabold text-[13px] flex items-center justify-center shrink-0">
+                              {getInitials(o.customer_name)}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[13.5px] font-extrabold text-[#111318] truncate">
+                                {o.customer_name} · #RA-{o.seq}
+                              </div>
+                              <div className="text-[11.5px] text-[#525866] truncate">
+                                Заказ: {o.service_title} · {o.car_model}
+                              </div>
+                            </div>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-[#868E9B] shrink-0" />
+                        </button>
+                      ))}
+
+                    {consultThreads.map((th) => (
+                      <button
+                        key={th.channelId}
+                        type="button"
+                        onClick={() => onOpenMasterConsultThread(th)}
+                        className="w-full bg-white rounded-2xl p-3.5 border border-[#E5E7EB] flex items-center justify-between gap-3 text-left hover:border-[#9F1239] transition tap-scale"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-10 h-10 rounded-full bg-[#111318] text-white font-extrabold text-[13px] flex items-center justify-center shrink-0">
+                            {getInitials(th.clientName)}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[13.5px] font-extrabold text-[#111318] truncate">
+                              {th.clientName}
+                            </div>
+                            <div className="text-[11.5px] text-[#525866] truncate">
+                              {th.lastText || 'Открыть переписку'}
+                            </div>
+                          </div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#868E9B] shrink-0" />
+                      </button>
+                    ))}
+                  </>
                 )}
               </div>
             )}

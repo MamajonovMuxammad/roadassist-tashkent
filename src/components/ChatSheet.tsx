@@ -57,8 +57,21 @@ export default function ChatSheet({
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
 
-  // Fetch + Realtime subscribe to ra_messages for this channel
+  const upsertMessage = React.useCallback((incoming: RAMessage) => {
+    setMessages((prev) => {
+      const idx = prev.findIndex((m) => m.id === incoming.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = incoming;
+        return next;
+      }
+      return [...prev, incoming];
+    });
+  }, []);
+
+  // Fetch + Realtime (Postgres Changes + Instant Broadcast) for ra_messages
   useEffect(() => {
     if (!open || !channelId) return;
     let active = true;
@@ -77,26 +90,37 @@ export default function ChatSheet({
       if (active) setLoading(false);
     };
 
+    const fetchSingleById = async (msgId: string) => {
+      const { data } = await supabase.from('ra_messages').select('*').eq('id', msgId).maybeSingle();
+      if (active && data) upsertMessage(data as RAMessage);
+    };
+
     loadMessages();
 
     const sub = supabase
-      .channel(`chat:${channelType}:${channelId}`)
+      .channel(`chat:${channelType}:${channelId}`, {
+        config: { broadcast: { self: false } },
+      })
+      .on('broadcast', { event: 'msg-sync' }, ({ payload }) => {
+        const p = payload as { msg?: RAMessage; fetchId?: string };
+        if (p?.msg) {
+          upsertMessage(p.msg);
+        } else if (p?.fetchId) {
+          fetchSingleById(p.fetchId);
+        }
+      })
       .on(
         'postgres_changes',
         {
           event: '*',
           schema: 'public',
           table: 'ra_messages',
-          filter: `channel_id=eq.${channelId}`,
         },
         (payload) => {
-          if (payload.eventType === 'INSERT') {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
             const incoming = payload.new as RAMessage;
-            if (incoming.channel_type !== channelType) return;
-            setMessages((prev) => (prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]));
-          } else if (payload.eventType === 'UPDATE') {
-            const updated = payload.new as RAMessage;
-            setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+            if (incoming.channel_type !== channelType || incoming.channel_id !== channelId) return;
+            upsertMessage(incoming);
           } else if (payload.eventType === 'DELETE') {
             const oldId = (payload.old as { id?: string })?.id;
             if (oldId) setMessages((prev) => prev.filter((m) => m.id !== oldId));
@@ -105,11 +129,14 @@ export default function ChatSheet({
       )
       .subscribe();
 
+    channelRef.current = sub;
+
     return () => {
       active = false;
+      channelRef.current = null;
       supabase.removeChannel(sub);
     };
-  }, [open, channelType, channelId]);
+  }, [open, channelType, channelId, upsertMessage]);
 
   useEffect(() => {
     if (open) {
@@ -122,11 +149,21 @@ export default function ChatSheet({
     e.target.value = '';
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 960, 0.72);
+      const compressed = await compressImageFile(file, 720, 0.66);
       setPendingImage(compressed);
     } catch {
       onToast('Не удалось обработать изображение');
     }
+  };
+
+  const broadcastSync = (saved: RAMessage) => {
+    // If image is large, broadcast a tiny ping so receiver fetches the full row immediately in ~80ms
+    const isLarge = Boolean(saved.image_data && saved.image_data.length > 24000);
+    channelRef.current?.send({
+      type: 'broadcast',
+      event: 'msg-sync',
+      payload: isLarge ? { fetchId: saved.id } : { msg: saved },
+    });
   };
 
   const handleSend = async (customText?: string) => {
@@ -134,21 +171,31 @@ export default function ChatSheet({
     const imgToSend = customText !== undefined ? null : pendingImage;
     if (!cleanText && !imgToSend) return;
 
+    if (customText === undefined) {
+      setText('');
+      setPendingImage(null);
+    }
+
     setSending(true);
     try {
-      const { error } = await supabase.from('ra_messages').insert({
-        channel_type: channelType,
-        channel_id: channelId,
-        sender_id: currentUser.id,
-        sender_role: currentUser.role,
-        sender_name: currentUser.full_name,
-        text: cleanText,
-        image_data: imgToSend,
-      });
+      const { data, error } = await supabase
+        .from('ra_messages')
+        .insert({
+          channel_type: channelType,
+          channel_id: channelId,
+          sender_id: currentUser.id,
+          sender_role: currentUser.role,
+          sender_name: currentUser.full_name,
+          text: cleanText,
+          image_data: imgToSend,
+        })
+        .select('*')
+        .single();
       if (error) throw error;
-      if (customText === undefined) {
-        setText('');
-        setPendingImage(null);
+      if (data) {
+        const saved = data as RAMessage;
+        upsertMessage(saved);
+        broadcastSync(saved);
       }
     } catch {
       onToast('Не удалось отправить сообщение');
@@ -160,24 +207,39 @@ export default function ChatSheet({
   const handleSaveEdit = async (msgId: string) => {
     const clean = editingText.trim();
     if (!clean) return;
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('ra_messages')
       .update({ text: clean, is_edited: true, updated_at: new Date().toISOString() })
-      .eq('id', msgId);
+      .eq('id', msgId)
+      .select('*')
+      .single();
     if (error) {
       onToast('Ошибка при редактировании');
       return;
+    }
+    if (data) {
+      upsertMessage(data as RAMessage);
+      broadcastSync(data as RAMessage);
     }
     setEditingId(null);
     setEditingText('');
   };
 
   const handleDelete = async (msgId: string) => {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('ra_messages')
       .update({ text: '', image_data: null, is_deleted: true, updated_at: new Date().toISOString() })
-      .eq('id', msgId);
-    if (error) onToast('Не удалось удалить сообщение');
+      .eq('id', msgId)
+      .select('*')
+      .single();
+    if (error) {
+      onToast('Не удалось удалить сообщение');
+      return;
+    }
+    if (data) {
+      upsertMessage(data as RAMessage);
+      broadcastSync(data as RAMessage);
+    }
   };
 
   const triggerCall = (mode: 'audio' | 'video') => {

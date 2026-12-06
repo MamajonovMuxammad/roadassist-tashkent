@@ -334,6 +334,54 @@ export default function RoadAssistApp() {
         {
           event: 'INSERT',
           schema: 'public',
+          table: 'ra_messages',
+        },
+        (payload) => {
+          const m = payload.new as {
+            channel_type?: string;
+            channel_id?: string;
+            sender_id?: string;
+            sender_role?: string;
+            sender_name?: string;
+            text?: string;
+            image_data?: string | null;
+          };
+          if (
+            currentUser.role === 'master' &&
+            m.channel_type === 'consultation' &&
+            m.channel_id &&
+            m.channel_id.includes(currentUser.id)
+          ) {
+            const partsId = String(m.channel_id).split(':');
+            const clientId = partsId[0] === currentUser.id ? partsId[1] : partsId[0];
+            const preview = m.text || (m.image_data ? '[Фото]' : 'Новое сообщение');
+            setConsultThreads((prev) => {
+              const filtered = prev.filter((t) => t.channelId !== m.channel_id);
+              const existing = prev.find((t) => t.channelId === m.channel_id);
+              return [
+                {
+                  channelId: m.channel_id!,
+                  clientId: clientId || existing?.clientId || '',
+                  clientName:
+                    m.sender_role === 'driver'
+                      ? m.sender_name || 'Клиент'
+                      : existing?.clientName || 'Клиент RoadAssist',
+                  lastText: preview,
+                },
+                ...filtered,
+              ];
+            });
+            if (m.sender_id !== currentUser.id) {
+              showToast(`Новое сообщение от ${m.sender_name || 'клиента'}: ${preview.slice(0, 40)}`);
+            }
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
           table: 'ra_notifications',
           filter: `user_id=eq.${currentUser.id}`,
         },
@@ -1800,7 +1848,7 @@ export default function RoadAssistApp() {
                   { id: 'active', label: `В работе (${masterActiveOrders.length})` },
                   { id: 'feed', label: `Лента (${masterUrgentFeed.length})` },
                   { id: 'scheduled', label: `Брони (${masterScheduledOrders.length})` },
-                  { id: 'consults', label: `Консультации (${consultThreads.length})` },
+                  { id: 'consults', label: `Чаты (${consultThreads.length})` },
                 ] as const
               ).map((t) => (
                 <button
@@ -2142,6 +2190,7 @@ export default function RoadAssistApp() {
         currentUser={currentUser}
         providers={providers}
         orders={orders}
+        consultThreads={consultThreads}
         notifications={notifications}
         onMarkNotificationsRead={async () => {
           await supabase
@@ -2160,6 +2209,10 @@ export default function RoadAssistApp() {
         onOpenConsultChat={(master) => {
           setDrawerOpen(false);
           openConsultChat(master.id, master.full_name);
+        }}
+        onOpenMasterConsultThread={(th) => {
+          setDrawerOpen(false);
+          openConsultChat(th.clientId, th.clientName, th.channelId);
         }}
         onStartCall={handleStartCall}
         onSelectServiceFromAi={(svcId) => {
