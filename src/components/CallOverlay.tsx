@@ -11,14 +11,19 @@ import {
   RefreshCw,
   Flashlight,
   FlashlightOff,
+  Volume2,
+  RotateCcw,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { RAUser } from '@/lib/types';
+
+export const CALL_SIG_PREFIX = '__CALL_SIG__';
 
 export interface OutgoingCallRequest {
   mode: 'audio' | 'video';
   targetUserId: string;
   targetName: string;
+  targetPhone?: string;
   callId: string;
 }
 
@@ -32,27 +37,31 @@ interface CallOverlayProps {
 type CallStatus = 'idle' | 'calling' | 'ringing' | 'connecting' | 'connected';
 
 interface SignalPayload {
-  type: 'ring' | 'ring-ack' | 'accept' | 'offer' | 'answer' | 'ice' | 'hangup' | 'reject';
+  sigId: string;
+  type: 'ring' | 'ring-ack' | 'accept' | 'offer' | 'answer' | 'ice' | 'ice-batch' | 'hangup' | 'reject';
   callId: string;
   fromUserId: string;
   fromName: string;
+  fromPhone?: string;
   toUserId: string;
   mode: 'audio' | 'video';
   sdp?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
+  candidates?: RTCIceCandidateInit[];
+  ts: number;
 }
 
-// Fast, verified STUN servers (no dead/401 TURN servers that stall ICE gathering)
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:global.relay.metered.ca:80' },
-  ],
-  iceCandidatePoolSize: 8,
-};
+const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:global.relay.metered.ca:80' },
+];
+
+function makeSigId(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 export default function CallOverlay({
   currentUser,
@@ -63,32 +72,45 @@ export default function CallOverlay({
   const [status, setStatus] = useState<CallStatus>('idle');
   const [callMode, setCallMode] = useState<'audio' | 'video'>('audio');
   const [peerName, setPeerName] = useState<string>('');
+  const [peerPhone, setPeerPhone] = useState<string>('');
   const [ringDelivered, setRingDelivered] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [hasRemoteStream, setHasRemoteStream] = useState(false);
+  const [needsAudioTap, setNeedsAudioTap] = useState(false);
+  const [slowConnect, setSlowConnect] = useState(false);
 
   const [micMuted, setMicMuted] = useState(false);
   const [camOff, setCamOff] = useState(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [torchOn, setTorchOn] = useState(false);
 
-  // Stable refs for callbacks & user info so the Realtime channel NEVER tears down on re-renders!
+  // Stable refs so the Realtime + DB signaling effect NEVER tears down on re-renders
   const onClearOutgoingRef = useRef(onClearOutgoing);
   onClearOutgoingRef.current = onClearOutgoing;
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
   const userNameRef = useRef(currentUser.full_name);
   userNameRef.current = currentUser.full_name;
+  const userPhoneRef = useRef(currentUser.phone);
+  userPhoneRef.current = currentUser.phone;
+  const userRoleRef = useRef(currentUser.role);
+  userRoleRef.current = currentUser.role;
   const userIdRef = useRef(currentUser.id);
   userIdRef.current = currentUser.id;
 
+  const iceServersRef = useRef<RTCIceServer[]>(FALLBACK_ICE_SERVERS);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
-  const channelReadyRef = useRef<boolean>(false);
   const ringIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const outboundIceBatchRef = useRef<RTCIceCandidateInit[]>([]);
+  const iceFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const processedSigIdsRef = useRef<Set<string>>(new Set());
+  const offerCreatedForRef = useRef<string>('');
+  const answerCreatedForRef = useRef<string>('');
   const lastHandledOutgoingIdRef = useRef<string>('');
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -101,6 +123,19 @@ export default function CallOverlay({
   const peerIdRef = useRef<string>('');
   const callModeRef = useRef<'audio' | 'video'>(callMode);
   callModeRef.current = callMode;
+  const isCallerRef = useRef<boolean>(false);
+
+  // Pre-fetch dynamic STUN/TURN servers from /api/turn once on mount
+  useEffect(() => {
+    fetch('/api/turn', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
+          iceServersRef.current = data.iceServers;
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const stopRingLoop = useCallback(() => {
     if (ringIntervalRef.current) {
@@ -109,8 +144,18 @@ export default function CallOverlay({
     }
   }, []);
 
+  const clearIceFlush = useCallback(() => {
+    if (iceFlushTimerRef.current) {
+      clearTimeout(iceFlushTimerRef.current);
+      iceFlushTimerRef.current = null;
+    }
+    outboundIceBatchRef.current = [];
+  }, []);
+
   const cleanupCall = useCallback(() => {
     stopRingLoop();
+    clearIceFlush();
+
     if (pcRef.current) {
       pcRef.current.onicecandidate = null;
       pcRef.current.ontrack = null;
@@ -131,27 +176,64 @@ export default function CallOverlay({
     pendingIceRef.current = [];
     callIdRef.current = '';
     peerIdRef.current = '';
+    offerCreatedForRef.current = '';
+    answerCreatedForRef.current = '';
     lastHandledOutgoingIdRef.current = '';
+    isCallerRef.current = false;
 
     setStatus('idle');
     setRingDelivered(false);
     setElapsedSec(0);
     setHasRemoteStream(false);
+    setNeedsAudioTap(false);
+    setSlowConnect(false);
     setMicMuted(false);
     setCamOff(false);
     setTorchOn(false);
+    setPeerPhone('');
     onClearOutgoingRef.current();
-  }, [stopRingLoop]);
+  }, [clearIceFlush, stopRingLoop]);
 
-  const sendSignal = useCallback((payload: SignalPayload) => {
-    const ch = channelRef.current;
-    if (!ch) return;
-    ch.send({
-      type: 'broadcast',
-      event: 'ra-call-v5',
-      payload,
-    });
-  }, []);
+  // Dual-transport sender: instant Broadcast + durable Postgres ra_notifications fallback
+  const sendSignal = useCallback(
+    (
+      partial: Omit<SignalPayload, 'sigId' | 'ts' | 'fromUserId' | 'fromName' | 'fromPhone'>,
+      persistToDb = true
+    ) => {
+      const payload: SignalPayload = {
+        ...partial,
+        sigId: makeSigId(),
+        fromUserId: userIdRef.current,
+        fromName: userNameRef.current,
+        fromPhone: userPhoneRef.current,
+        ts: Date.now(),
+      };
+
+      // 1. Instant WebSocket Broadcast (< 50ms)
+      channelRef.current?.send({
+        type: 'broadcast',
+        event: 'ra-call-v6',
+        payload,
+      });
+
+      // 2. Durable Postgres delivery (survives mobile WebView sleep / 4G reconnect!)
+      if (persistToDb && partial.toUserId) {
+        const targetRole = userRoleRef.current === 'driver' ? 'master' : 'driver';
+        void supabase
+          .from('ra_notifications')
+          .insert({
+            user_id: partial.toUserId,
+            role: targetRole,
+            title: `${CALL_SIG_PREFIX}:${payload.type}`,
+            body: JSON.stringify(payload),
+            order_id: null,
+            is_read: true,
+          })
+          .then(() => {});
+      }
+    },
+    []
+  );
 
   const attachStreams = useCallback(() => {
     if (localVideoRef.current && localStreamRef.current) {
@@ -161,19 +243,26 @@ export default function CallOverlay({
       localVideoRef.current.play().catch(() => {});
     }
 
-    if (remoteStreamRef.current) {
+    const rStream = remoteStreamRef.current;
+    if (rStream && rStream.getTracks().length > 0) {
       if (callModeRef.current === 'video' && remoteVideoRef.current) {
-        if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
-          remoteVideoRef.current.srcObject = remoteStreamRef.current;
+        if (remoteVideoRef.current.srcObject !== rStream) {
+          remoteVideoRef.current.srcObject = rStream;
         }
         remoteVideoRef.current.muted = false;
-        remoteVideoRef.current.play().catch(() => {});
+        remoteVideoRef.current
+          .play()
+          .then(() => setNeedsAudioTap(false))
+          .catch(() => setNeedsAudioTap(true));
       } else if (callModeRef.current === 'audio' && remoteAudioRef.current) {
-        if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
-          remoteAudioRef.current.srcObject = remoteStreamRef.current;
+        if (remoteAudioRef.current.srcObject !== rStream) {
+          remoteAudioRef.current.srcObject = rStream;
         }
         remoteAudioRef.current.muted = false;
-        remoteAudioRef.current.play().catch(() => {});
+        remoteAudioRef.current
+          .play()
+          .then(() => setNeedsAudioTap(false))
+          .catch(() => setNeedsAudioTap(true));
       }
     }
   }, []);
@@ -182,60 +271,131 @@ export default function CallOverlay({
     attachStreams();
   }, [status, callMode, hasRemoteStream, attachStreams]);
 
+  // Call timer
   useEffect(() => {
     if (status !== 'connected') return;
+    setSlowConnect(false);
     const t = setInterval(() => setElapsedSec((s) => s + 1), 1000);
     return () => clearInterval(t);
   }, [status]);
 
+  // Detect slow connection (e.g. symmetric 4G CGNAT blocking P2P without TURN)
+  useEffect(() => {
+    if (status !== 'connecting') {
+      setSlowConnect(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (statusRef.current === 'connecting') {
+        setSlowConnect(true);
+      }
+    }, 10000);
+    return () => clearTimeout(timer);
+  }, [status]);
+
   const getLocalMedia = useCallback(async (mode: 'audio' | 'video'): Promise<MediaStream> => {
     if (localStreamRef.current) return localStreamRef.current;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Камера и микрофон недоступны в этом браузере (нужен HTTPS)');
+    }
     const isVideo = mode === 'video';
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: isVideo ? { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 640 } } : false,
+        video: isVideo
+          ? { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 640 }, frameRate: { ideal: 24 } }
+          : false,
       });
     } catch {
+      // Fallback to audio-only if camera permission denied or camera busy
       stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     }
     localStreamRef.current = stream;
     return stream;
   }, []);
 
+  const flushOutboundIceToDb = useCallback(
+    (targetUserId: string, activeCallId: string, mode: 'audio' | 'video') => {
+      if (outboundIceBatchRef.current.length === 0) return;
+      const batch = outboundIceBatchRef.current.splice(0, 40);
+      sendSignal(
+        {
+          type: 'ice-batch',
+          callId: activeCallId,
+          toUserId: targetUserId,
+          mode,
+          candidates: batch,
+        },
+        true
+      );
+    },
+    [sendSignal]
+  );
+
   const createPeerConnection = useCallback(
     (targetUserId: string, activeCallId: string, mode: 'audio' | 'video') => {
       if (pcRef.current) {
+        pcRef.current.onicecandidate = null;
+        pcRef.current.ontrack = null;
+        pcRef.current.oniceconnectionstatechange = null;
+        pcRef.current.onconnectionstatechange = null;
         pcRef.current.close();
         pcRef.current = null;
       }
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      clearIceFlush();
+
+      const pc = new RTCPeerConnection({
+        iceServers: iceServersRef.current,
+        iceCandidatePoolSize: 8,
+      });
       const remoteStream = new MediaStream();
       remoteStreamRef.current = remoteStream;
 
+      // Accumulate BOTH audio and video tracks safely in one MediaStream
       pc.ontrack = (event) => {
-        if (event.streams && event.streams[0]) {
-          remoteStreamRef.current = event.streams[0];
-        } else if (event.track) {
-          remoteStream.addTrack(event.track);
+        const track = event.track;
+        if (track && !remoteStream.getTracks().some((t) => t.id === track.id)) {
+          remoteStream.addTrack(track);
+          track.onunmute = () => {
+            setHasRemoteStream(true);
+            setStatus('connected');
+            attachStreams();
+          };
         }
         setHasRemoteStream(true);
-        setStatus('connected');
         attachStreams();
       };
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
-          sendSignal({
-            type: 'ice',
-            callId: activeCallId,
-            fromUserId: userIdRef.current,
-            fromName: userNameRef.current,
-            toUserId: targetUserId,
-            mode,
-            candidate: event.candidate.toJSON(),
-          });
+          const json = event.candidate.toJSON();
+          // Fast trickle via Broadcast
+          sendSignal(
+            {
+              type: 'ice',
+              callId: activeCallId,
+              toUserId: targetUserId,
+              mode,
+              candidate: json,
+            },
+            false
+          );
+          // Batch into durable DB row every 700ms so zero ICE candidates drop on mobile 4G
+          outboundIceBatchRef.current.push(json);
+          if (!iceFlushTimerRef.current) {
+            iceFlushTimerRef.current = setTimeout(() => {
+              iceFlushTimerRef.current = null;
+              flushOutboundIceToDb(targetUserId, activeCallId, mode);
+            }, 700);
+          }
+        } else {
+          // ICE gathering finished -> flush any remaining candidates immediately
+          if (iceFlushTimerRef.current) {
+            clearTimeout(iceFlushTimerRef.current);
+            iceFlushTimerRef.current = null;
+          }
+          flushOutboundIceToDb(targetUserId, activeCallId, mode);
         }
       };
 
@@ -243,95 +403,95 @@ export default function CallOverlay({
         const st = pc.iceConnectionState;
         if (st === 'connected' || st === 'completed') {
           setStatus('connected');
+          setSlowConnect(false);
           attachStreams();
         } else if (st === 'disconnected') {
           pc.restartIce?.();
         } else if (st === 'failed') {
-          onToastRef.current('Мобильная сеть блокирует P2P — попробуйте по Wi-Fi или перезвоните');
+          setSlowConnect(true);
         }
       };
 
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected') {
           setStatus('connected');
+          setSlowConnect(false);
           attachStreams();
+        } else if (pc.connectionState === 'failed') {
+          setSlowConnect(true);
         }
       };
 
       pcRef.current = pc;
       return pc;
     },
-    [attachStreams, sendSignal]
+    [attachStreams, clearIceFlush, flushOutboundIceToDb, sendSignal]
   );
 
-  // PERMANENT Realtime Signaling Subscription — depends ONLY on [currentUser.id]!
-  useEffect(() => {
-    const myId = currentUser.id;
-    const ch = supabase.channel('ra-webrtc-calls', {
-      config: { broadcast: { self: false } },
-    });
-
-    ch.on('broadcast', { event: 'ra-call-v5' }, async ({ payload }) => {
-      const sig = payload as SignalPayload;
+  // Unified incoming signal handler (deduplicates Broadcast + Postgres Realtime + Poll)
+  const handleSignal = useCallback(
+    async (sig: SignalPayload) => {
+      const myId = userIdRef.current;
       if (!sig || sig.toUserId !== myId) return;
+      if (sig.sigId && processedSigIdsRef.current.has(sig.sigId)) return;
+      if (sig.sigId) {
+        processedSigIdsRef.current.add(sig.sigId);
+        if (processedSigIdsRef.current.size > 400) {
+          const arr = Array.from(processedSigIdsRef.current).slice(-200);
+          processedSigIdsRef.current = new Set(arr);
+        }
+      }
+      // Ignore stale signals older than 40 seconds
+      if (sig.ts && Date.now() - sig.ts > 40000) return;
 
       // 1. Incoming RING
       if (sig.type === 'ring') {
-        if (statusRef.current === 'ringing' && callIdRef.current === sig.callId) {
-          sendSignal({
-            type: 'ring-ack',
-            callId: sig.callId,
-            fromUserId: myId,
-            fromName: userNameRef.current,
-            toUserId: sig.fromUserId,
-            mode: sig.mode,
-          });
+        if (callIdRef.current === sig.callId && statusRef.current !== 'idle') {
+          if (statusRef.current === 'ringing') {
+            sendSignal({ type: 'ring-ack', callId: sig.callId, toUserId: sig.fromUserId, mode: sig.mode }, false);
+          }
           return;
         }
         if (statusRef.current !== 'idle') {
-          sendSignal({
-            type: 'reject',
-            callId: sig.callId,
-            fromUserId: myId,
-            fromName: userNameRef.current,
-            toUserId: sig.fromUserId,
-            mode: sig.mode,
-          });
+          sendSignal({ type: 'reject', callId: sig.callId, toUserId: sig.fromUserId, mode: sig.mode }, true);
           return;
         }
 
+        isCallerRef.current = false;
         callIdRef.current = sig.callId;
         peerIdRef.current = sig.fromUserId;
         callModeRef.current = sig.mode;
         pendingIceRef.current = [];
+        offerCreatedForRef.current = '';
+        answerCreatedForRef.current = '';
 
         setPeerName(sig.fromName);
+        if (sig.fromPhone) setPeerPhone(sig.fromPhone);
         setCallMode(sig.mode);
         setStatus('ringing');
 
-        sendSignal({
-          type: 'ring-ack',
-          callId: sig.callId,
-          fromUserId: myId,
-          fromName: userNameRef.current,
-          toUserId: sig.fromUserId,
-          mode: sig.mode,
-        });
+        sendSignal({ type: 'ring-ack', callId: sig.callId, toUserId: sig.fromUserId, mode: sig.mode }, true);
+        return;
       }
 
       // 2. Caller received RING-ACK
-      else if (sig.type === 'ring-ack') {
+      if (sig.type === 'ring-ack') {
         if (sig.callId === callIdRef.current) {
           setRingDelivered(true);
           stopRingLoop();
         }
+        return;
       }
 
-      // 3. Callee pressed ACCEPT -> Caller creates and sends Offer
-      else if (sig.type === 'accept') {
+      // 3. Callee pressed ACCEPT -> Caller sends Offer ONCE (or on reconnect)
+      if (sig.type === 'accept') {
         if (sig.callId !== callIdRef.current) return;
+        if (offerCreatedForRef.current === sig.callId) return;
+        offerCreatedForRef.current = sig.callId;
         stopRingLoop();
         setStatus('connecting');
+        if (sig.fromPhone) setPeerPhone(sig.fromPhone);
+
         try {
           const stream = await getLocalMedia(callModeRef.current);
           const pc = createPeerConnection(sig.fromUserId, sig.callId, callModeRef.current);
@@ -343,29 +503,38 @@ export default function CallOverlay({
           });
           await pc.setLocalDescription(offer);
 
-          sendSignal({
-            type: 'offer',
-            callId: sig.callId,
-            fromUserId: myId,
-            fromName: userNameRef.current,
-            toUserId: sig.fromUserId,
-            mode: callModeRef.current,
-            sdp: offer,
-          });
+          sendSignal(
+            {
+              type: 'offer',
+              callId: sig.callId,
+              toUserId: sig.fromUserId,
+              mode: callModeRef.current,
+              sdp: offer,
+            },
+            true
+          );
           attachStreams();
         } catch {
           onToastRef.current('Разрешите доступ к микрофону и камере');
           cleanupCall();
         }
+        return;
       }
 
-      // 4. Callee received OFFER -> createAnswer
-      else if (sig.type === 'offer') {
+      // 4. Callee received OFFER (supports ICE restart re-offer!)
+      if (sig.type === 'offer') {
         if (sig.callId !== callIdRef.current || !sig.sdp) return;
+        const isRestart = answerCreatedForRef.current === sig.callId && Boolean(pcRef.current);
         try {
           const stream = await getLocalMedia(sig.mode);
-          const pc = createPeerConnection(sig.fromUserId, sig.callId, sig.mode);
-          stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+          const pc = isRestart && pcRef.current
+            ? pcRef.current
+            : createPeerConnection(sig.fromUserId, sig.callId, sig.mode);
+
+          if (!isRestart) {
+            stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+            answerCreatedForRef.current = sig.callId;
+          }
 
           await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
           for (const c of pendingIceRef.current) {
@@ -376,63 +545,150 @@ export default function CallOverlay({
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
 
-          sendSignal({
-            type: 'answer',
-            callId: sig.callId,
-            fromUserId: myId,
-            fromName: userNameRef.current,
-            toUserId: sig.fromUserId,
-            mode: sig.mode,
-            sdp: answer,
-          });
+          sendSignal(
+            {
+              type: 'answer',
+              callId: sig.callId,
+              toUserId: sig.fromUserId,
+              mode: sig.mode,
+              sdp: answer,
+            },
+            true
+          );
           attachStreams();
         } catch {
           onToastRef.current('Не удалось подключить микрофон или камеру');
           cleanupCall();
         }
+        return;
       }
 
       // 5. Caller received ANSWER
-      else if (sig.type === 'answer') {
+      if (sig.type === 'answer') {
         if (sig.callId !== callIdRef.current || !pcRef.current || !sig.sdp) return;
+        if (pcRef.current.signalingState !== 'have-local-offer') return;
         await pcRef.current.setRemoteDescription(new RTCSessionDescription(sig.sdp));
         for (const c of pendingIceRef.current) {
           await pcRef.current.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
         }
         pendingIceRef.current = [];
         attachStreams();
+        return;
       }
 
-      // 6. ICE candidate
-      else if (sig.type === 'ice') {
+      // 6. Single ICE candidate (Broadcast)
+      if (sig.type === 'ice') {
         if (sig.callId !== callIdRef.current || !sig.candidate) return;
         if (pcRef.current && pcRef.current.remoteDescription) {
           await pcRef.current.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});
         } else {
           pendingIceRef.current.push(sig.candidate);
         }
+        return;
       }
 
-      // 7. Hangup / Reject
-      else if (sig.type === 'hangup') {
+      // 7. Batched ICE candidates (DB fallback)
+      if (sig.type === 'ice-batch') {
+        if (sig.callId !== callIdRef.current || !Array.isArray(sig.candidates)) return;
+        for (const cand of sig.candidates) {
+          if (pcRef.current && pcRef.current.remoteDescription) {
+            await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          } else {
+            pendingIceRef.current.push(cand);
+          }
+        }
+        return;
+      }
+
+      // 8. Hangup / Reject
+      if (sig.type === 'hangup') {
         if (sig.callId === callIdRef.current) {
           onToastRef.current('Собеседник завершил звонок');
           cleanupCall();
         }
-      } else if (sig.type === 'reject') {
+        return;
+      }
+      if (sig.type === 'reject') {
         if (sig.callId === callIdRef.current) {
           onToastRef.current('Собеседник отклонил звонок');
           cleanupCall();
         }
       }
-    }).subscribe((st) => {
-      channelReadyRef.current = st === 'SUBSCRIBED';
-    });
+    },
+    [attachStreams, cleanupCall, createPeerConnection, getLocalMedia, sendSignal, stopRingLoop]
+  );
+
+  const handleSignalRef = useRef(handleSignal);
+  handleSignalRef.current = handleSignal;
+
+  // PERMANENT Dual-Channel Subscription (Broadcast + Postgres Realtime + Safety Poll)
+  // Depends ONLY on [currentUser.id] so it NEVER tears down on UI re-renders!
+  useEffect(() => {
+    const myId = currentUser.id;
+    let active = true;
+
+    const consumeDbRow = (row: { id?: string; title?: string; body?: string }) => {
+      if (!row?.title?.startsWith(CALL_SIG_PREFIX) || !row.body) return;
+      try {
+        const parsed = JSON.parse(row.body) as SignalPayload;
+        void handleSignalRef.current(parsed);
+      } catch {
+        // ignore malformed
+      }
+      if (row.id) {
+        void supabase.from('ra_notifications').delete().eq('id', row.id).then(() => {});
+      }
+    };
+
+    const pollDbSignals = async () => {
+      if (!active) return;
+      const cutoff = new Date(Date.now() - 40000).toISOString();
+      const { data } = await supabase
+        .from('ra_notifications')
+        .select('id,title,body,created_at')
+        .eq('user_id', myId)
+        .like('title', `${CALL_SIG_PREFIX}%`)
+        .gte('created_at', cutoff)
+        .order('created_at', { ascending: true })
+        .limit(20);
+      if (active && data && data.length > 0) {
+        for (const r of data) consumeDbRow(r);
+      }
+    };
+
+    const ch = supabase
+      .channel('ra-webrtc-calls', {
+        config: { broadcast: { self: false } },
+      })
+      .on('broadcast', { event: 'ra-call-v6' }, ({ payload }) => {
+        void handleSignalRef.current(payload as SignalPayload);
+      })
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'ra_notifications',
+          filter: `user_id=eq.${myId}`,
+        },
+        (payload) => {
+          consumeDbRow(payload.new as { id?: string; title?: string; body?: string });
+        }
+      )
+      .subscribe();
 
     channelRef.current = ch;
+
+    // Initial check + lightweight 2.2s fallback poll so calls NEVER get missed even if WS paused
+    void pollDbSignals();
+    const pollTimer = setInterval(() => {
+      void pollDbSignals();
+    }, 2200);
+
     return () => {
+      active = false;
+      clearInterval(pollTimer);
       stopRingLoop();
-      channelReadyRef.current = false;
       supabase.removeChannel(ch);
       channelRef.current = null;
     };
@@ -446,44 +702,67 @@ export default function CallOverlay({
     if (statusRef.current !== 'idle') return;
 
     lastHandledOutgoingIdRef.current = outgoingRequest.callId;
+    isCallerRef.current = true;
     callIdRef.current = outgoingRequest.callId;
     peerIdRef.current = outgoingRequest.targetUserId;
     callModeRef.current = outgoingRequest.mode;
     pendingIceRef.current = [];
+    offerCreatedForRef.current = '';
+    answerCreatedForRef.current = '';
 
     setPeerName(outgoingRequest.targetName);
+    setPeerPhone(outgoingRequest.targetPhone || '');
     setCallMode(outgoingRequest.mode);
     setFacingMode('user');
     setRingDelivered(false);
+    setSlowConnect(false);
     setStatus('calling');
 
-    const emitRing = () => {
-      sendSignal({
+    // First ring goes over BOTH Broadcast + Postgres DB (100% guaranteed delivery!)
+    sendSignal(
+      {
         type: 'ring',
         callId: outgoingRequest.callId,
-        fromUserId: userIdRef.current,
-        fromName: userNameRef.current,
         toUserId: outgoingRequest.targetUserId,
         mode: outgoingRequest.mode,
-      });
-    };
+      },
+      true
+    );
 
-    emitRing();
+    // Subsequent quick retries use Broadcast (zero DB spam), every 5th retry re-persists to DB
     let tries = 0;
     stopRingLoop();
     ringIntervalRef.current = setInterval(() => {
       tries += 1;
-      if (statusRef.current !== 'calling' || tries > 24) {
+      if (statusRef.current !== 'calling' || tries > 22) {
         stopRingLoop();
-        if (statusRef.current === 'calling' && tries > 24) {
+        if (statusRef.current === 'calling' && tries > 22) {
+          sendSignal(
+            {
+              type: 'hangup',
+              callId: outgoingRequest.callId,
+              toUserId: outgoingRequest.targetUserId,
+              mode: outgoingRequest.mode,
+            },
+            true
+          );
           onToastRef.current('Собеседник не отвечает');
           cleanupCall();
         }
         return;
       }
-      emitRing();
-    }, 1200);
+      sendSignal(
+        {
+          type: 'ring',
+          callId: outgoingRequest.callId,
+          toUserId: outgoingRequest.targetUserId,
+          mode: outgoingRequest.mode,
+        },
+        tries % 6 === 0
+      );
+    }, 1500);
 
+    // Pre-warm camera/mic in parallel
     getLocalMedia(outgoingRequest.mode)
       .then(() => attachStreams())
       .catch(() => {
@@ -494,47 +773,88 @@ export default function CallOverlay({
   const handleAcceptIncoming = async () => {
     if (!callIdRef.current || !peerIdRef.current) return;
     setStatus('connecting');
+    // Unlock audio element directly inside user tap gesture
+    remoteVideoRef.current?.play().catch(() => {});
+    remoteAudioRef.current?.play().catch(() => {});
     try {
       await getLocalMedia(callModeRef.current);
       attachStreams();
-      sendSignal({
-        type: 'accept',
-        callId: callIdRef.current,
-        fromUserId: userIdRef.current,
-        fromName: userNameRef.current,
-        toUserId: peerIdRef.current,
-        mode: callModeRef.current,
-      });
+      sendSignal(
+        {
+          type: 'accept',
+          callId: callIdRef.current,
+          toUserId: peerIdRef.current,
+          mode: callModeRef.current,
+        },
+        true
+      );
     } catch {
       onToastRef.current('Разрешите доступ к микрофону и камере');
       cleanupCall();
     }
   };
 
+  const handleRetryIce = async () => {
+    if (!pcRef.current || !peerIdRef.current || !callIdRef.current) return;
+    setSlowConnect(false);
+    try {
+      if (isCallerRef.current) {
+        const offer = await pcRef.current.createOffer({ iceRestart: true });
+        await pcRef.current.setLocalDescription(offer);
+        sendSignal(
+          {
+            type: 'offer',
+            callId: callIdRef.current,
+            toUserId: peerIdRef.current,
+            mode: callModeRef.current,
+            sdp: offer,
+          },
+          true
+        );
+      } else {
+        pcRef.current.restartIce?.();
+        sendSignal(
+          {
+            type: 'accept',
+            callId: callIdRef.current,
+            toUserId: peerIdRef.current,
+            mode: callModeRef.current,
+          },
+          true
+        );
+      }
+      onToastRef.current('Переподключаем аудио и видео...');
+    } catch {
+      onToastRef.current('Не удалось переподключить');
+    }
+  };
+
   const handleRejectIncoming = () => {
     if (callIdRef.current && peerIdRef.current) {
-      sendSignal({
-        type: 'reject',
-        callId: callIdRef.current,
-        fromUserId: userIdRef.current,
-        fromName: userNameRef.current,
-        toUserId: peerIdRef.current,
-        mode: callModeRef.current,
-      });
+      sendSignal(
+        {
+          type: 'reject',
+          callId: callIdRef.current,
+          toUserId: peerIdRef.current,
+          mode: callModeRef.current,
+        },
+        true
+      );
     }
     cleanupCall();
   };
 
   const handleHangup = () => {
     if (peerIdRef.current && callIdRef.current) {
-      sendSignal({
-        type: 'hangup',
-        callId: callIdRef.current,
-        fromUserId: userIdRef.current,
-        fromName: userNameRef.current,
-        toUserId: peerIdRef.current,
-        mode: callModeRef.current,
-      });
+      sendSignal(
+        {
+          type: 'hangup',
+          callId: callIdRef.current,
+          toUserId: peerIdRef.current,
+          mode: callModeRef.current,
+        },
+        true
+      );
     }
     cleanupCall();
   };
@@ -604,18 +924,21 @@ export default function CallOverlay({
 
   return (
     <div className="fixed inset-0 z-[1800] bg-[#111318] text-white flex flex-col justify-between overflow-hidden">
-      {callMode === 'audio' && <audio ref={remoteAudioRef} autoPlay playsInline />}
+      {/* Keep audio element mounted for audio-only calls */}
+      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
+      {/* Full-screen remote video */}
       {callMode === 'video' && (
         <video
           ref={remoteVideoRef}
           autoPlay
           playsInline
-          onClick={() => remoteVideoRef.current?.play().catch(() => {})}
+          onClick={() => attachStreams()}
           className="absolute inset-0 w-full h-full object-cover bg-[#111318]"
         />
       )}
 
+      {/* Local PiP video */}
       {callMode === 'video' && (
         <div className="absolute top-5 right-4 z-20 w-24 h-36 rounded-2xl overflow-hidden border-2 border-white/30 shadow-2xl bg-black">
           <video
@@ -637,20 +960,58 @@ export default function CallOverlay({
         <h2 className="text-[24px] font-extrabold tracking-tight">{peerName || 'Собеседник'}</h2>
         <p className="text-[13.5px] font-semibold text-white/80 mt-1">
           {status === 'ringing' && 'Входящий звонок...'}
-          {status === 'calling' && (ringDelivered ? 'Гудки · ожидаем ответа...' : 'Вызов...')}
+          {status === 'calling' && (ringDelivered ? 'Гудки · ожидаем ответа...' : 'Дозваниваемся...')}
           {status === 'connecting' && 'Соединение аудио и видео...'}
           {status === 'connected' && `${mins}:${secs}`}
         </p>
       </div>
 
-      {/* Center Avatar for Audio */}
-      {callMode === 'audio' && (
-        <div className="relative z-10 flex flex-col items-center justify-center">
+      {/* Center Avatar for Audio + Helpful Inline Actions */}
+      <div className="relative z-10 flex flex-col items-center justify-center gap-4 px-6">
+        {callMode === 'audio' && (
           <div className="w-28 h-28 rounded-full bg-gradient-to-br from-[#9F1239] to-[#6B0F2B] flex items-center justify-center text-[36px] font-extrabold shadow-[0_0_0_16px_rgba(159,18,57,0.22)]">
             {(peerName || 'M').slice(0, 1).toUpperCase()}
           </div>
-        </div>
-      )}
+        )}
+
+        {needsAudioTap && (
+          <button
+            type="button"
+            onClick={() => attachStreams()}
+            className="px-4 py-2 rounded-full bg-[#9F1239] text-white text-[12.5px] font-bold flex items-center gap-2 shadow-lg tap-scale"
+          >
+            <Volume2 className="w-4 h-4" />
+            Нажмите, чтобы включить звук
+          </button>
+        )}
+
+        {slowConnect && status === 'connecting' && (
+          <div className="w-full max-w-[310px] rounded-2xl bg-black/75 backdrop-blur-md border border-white/15 p-3.5 text-center space-y-2.5">
+            <div className="text-[12px] font-semibold text-white/90 leading-snug">
+              Мобильная сеть долго соединяет P2P-канал. Попробуйте переподключить (или включите Wi-Fi).
+            </div>
+            <div className="flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={handleRetryIce}
+                className="px-3.5 py-2 rounded-xl bg-white text-[#111318] text-[12px] font-bold inline-flex items-center gap-1.5 tap-scale"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Повторить
+              </button>
+              {peerPhone && (
+                <a
+                  href={`tel:${peerPhone}`}
+                  className="px-3.5 py-2 rounded-xl bg-[#9F1239] text-white text-[12px] font-bold inline-flex items-center gap-1.5"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  По номеру
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Bottom Native Controls */}
       <div className="relative z-10 pb-10 pt-8 px-6 bg-gradient-to-t from-black/85 via-black/45 to-transparent">

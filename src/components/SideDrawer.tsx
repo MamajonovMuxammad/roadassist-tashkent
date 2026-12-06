@@ -411,6 +411,9 @@ export default function SideDrawer({
                   <LogOut className="w-4 h-4" />
                   Выйти из аккаунта
                 </button>
+                <div className="text-center text-[10.5px] font-mono text-[#868E9B] pt-1">
+                  AvtoYordam · v3.6 Live
+                </div>
               </>
             )}
 

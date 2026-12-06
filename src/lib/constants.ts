@@ -280,9 +280,11 @@ export async function fetchRoadRoute(
   lat2: number,
   lng2: number
 ): Promise<[number, number][]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3200);
   try {
     const url = `https://router.project-osrm.org/route/v1/driving/${lng1.toFixed(5)},${lat1.toFixed(5)};${lng2.toFixed(5)},${lat2.toFixed(5)}?overview=full&geometries=geojson`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: controller.signal });
     if (res.ok) {
       const data = await res.json();
       const coords: [number, number][] = data?.routes?.[0]?.geometry?.coordinates || [];
@@ -292,6 +294,8 @@ export async function fetchRoadRoute(
     }
   } catch {
     // fallback below
+  } finally {
+    clearTimeout(timer);
   }
   return [
     [lat1, lng1],

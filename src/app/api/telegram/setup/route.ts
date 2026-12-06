@@ -39,7 +39,9 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const webhookUrl = `${appUrl}/api/telegram/webhook`;
+  const baseUrl = appUrl.split('?')[0].replace(/\/+$/, '');
+  const webAppUrl = appUrl.includes('?') ? appUrl : `${baseUrl}/?v=3.6`;
+  const webhookUrl = `${baseUrl}/api/telegram/webhook`;
 
   const [whRes, menuRes, cmdRes] = await Promise.all([
     fetch(`https://api.telegram.org/bot${BOT_TOKEN}/setWebhook`, {
@@ -54,8 +56,8 @@ export async function GET(req: NextRequest) {
       body: JSON.stringify({
         menu_button: {
           type: 'web_app',
-          text: 'RoadAssist',
-          web_app: { url: appUrl },
+          text: 'AvtoYordam',
+          web_app: { url: webAppUrl },
         },
       }),
     }).then((r) => r.json()),

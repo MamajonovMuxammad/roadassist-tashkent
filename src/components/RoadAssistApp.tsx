@@ -59,7 +59,7 @@ import { compressImageFile } from '@/lib/imageUtils';
 import AuthScreen from './AuthScreen';
 import HoldDutyButton from './HoldDutyButton';
 import ChatSheet from './ChatSheet';
-import CallOverlay, { OutgoingCallRequest } from './CallOverlay';
+import CallOverlay, { CALL_SIG_PREFIX, OutgoingCallRequest } from './CallOverlay';
 import SideDrawer, { DrawerSection } from './SideDrawer';
 import type { MapController } from './TashkentMap';
 
@@ -224,6 +224,8 @@ export default function RoadAssistApp() {
             setCarModel(u.vehicle || CAR_TAGS[0].model);
             setCarPlate(u.plate || CAR_TAGS[0].plate);
             setPaymentMethod(u.payment_method || 'Payme');
+          } else {
+            localStorage.removeItem(SESSION_KEY);
           }
         }
       } finally {
@@ -258,7 +260,11 @@ export default function RoadAssistApp() {
       if (!active) return;
       if (provRes.data) setProviders(provRes.data as RAUser[]);
       if (ordRes.data) setOrders(ordRes.data as RAOrder[]);
-      if (notifRes.data) setNotifications(notifRes.data as RANotification[]);
+      if (notifRes.data) {
+        setNotifications(
+          (notifRes.data as RANotification[]).filter((n) => !String(n.title || '').startsWith(CALL_SIG_PREFIX))
+        );
+      }
 
       if (currentUser.role === 'master') {
         const { data: cMsgs } = await supabase
@@ -387,6 +393,7 @@ export default function RoadAssistApp() {
         },
         (payload) => {
           const notif = payload.new as RANotification;
+          if (String(notif.title || '').startsWith(CALL_SIG_PREFIX)) return;
           setNotifications((prev) => [notif, ...prev]);
           showToast(`${notif.title}: ${notif.body}`);
         }
@@ -587,58 +594,63 @@ export default function RoadAssistApp() {
           ? await fetchRoadRoute(pickupLat, pickupLng, destLat, destLng)
           : [];
 
-      const nextSeq = Math.floor(4100 + (Date.now() % 5800));
-      const newOrderId = `RA-${nextSeq}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+      const nextSeq = Math.floor(1000 + (Date.now() % 890000));
+      const newOrderId = `RA-${nextSeq}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+
+      const safeTotal = Math.round(Number(estimate.total_price) || 0);
+      const safeDiscount = Math.round(Number(estimate.discount_amount) || 0);
+      const safeEta = Math.max(1, Math.round(Number(estimate.eta_min) || 10));
+      const safeDist = Number(estimate.nearest_provider_distance_km) || 3.5;
 
       const { data, error } = await supabase
         .from('ra_orders')
         .insert({
           id: newOrderId,
           seq: nextSeq,
-          driver_id: currentUser.id,
+          driver_id: currentUser.id || null,
           status: 'searching',
-          is_scheduled: isScheduledBooking,
+          is_scheduled: Boolean(isScheduledBooking),
           is_pro_exclusive: false,
           scheduled_date: isScheduledBooking ? scheduledDate : null,
           scheduled_time: isScheduledBooking ? scheduledTime : null,
-          service_type: selectedService,
-          service_title: estimate.service_title,
-          customer_name: currentUser.full_name,
-          customer_phone: currentUser.phone,
-          lat: pickupLat,
-          lng: pickupLng,
-          address: pickupAddress,
-          dest_lat: selectedService === 'tow' ? destLat : null,
-          dest_lng: selectedService === 'tow' ? destLng : null,
-          dest_address: selectedService === 'tow' ? destAddress : null,
-          car_model: carModel,
-          car_plate: carPlate,
-          gearbox,
-          gearbox_label: gearbox === 'auto' ? 'Автомат (АКПП)' : 'Механика (МКПП)',
-          symptoms,
-          symptom_labels: symLabels,
-          parts_used: estimate.parts_labels,
-          comment: comment.trim(),
-          photo_data: orderPhoto,
-          payment_method: paymentMethod,
-          total_price: estimate.total_price,
-          discount_amount: estimate.discount_amount,
-          breakdown: estimate.breakdown,
-          is_out_of_city: estimate.is_out_of_city,
-          tow_distance_km: estimate.tow_distance_km,
-          eta_min: estimate.eta_min,
-          initial_eta_min: estimate.eta_min,
-          initial_distance_km: estimate.nearest_provider_distance_km,
-          remaining_distance_km: estimate.nearest_provider_distance_km,
-          route_points: routePoints,
-          remaining_route_points: routePoints,
+          service_type: String(selectedService || 'mechanic'),
+          service_title: String(estimate.service_title || 'Механик'),
+          customer_name: String(currentUser.full_name || 'Клиент'),
+          customer_phone: String(currentUser.phone || '+998'),
+          lat: Number(pickupLat) || TASHKENT_CENTER[0],
+          lng: Number(pickupLng) || TASHKENT_CENTER[1],
+          address: String(pickupAddress || 'Ташкент'),
+          dest_lat: selectedService === 'tow' && destLat != null ? Number(destLat) : null,
+          dest_lng: selectedService === 'tow' && destLng != null ? Number(destLng) : null,
+          dest_address: selectedService === 'tow' && destAddress ? String(destAddress) : null,
+          car_model: String(carModel || 'Chevrolet Cobalt'),
+          car_plate: String(carPlate || ''),
+          gearbox: gearbox === 'manual' ? 'manual' : 'auto',
+          gearbox_label: gearbox === 'manual' ? 'Механика (МКПП)' : 'Автомат (АКПП)',
+          symptoms: Array.isArray(symptoms) ? symptoms : [],
+          symptom_labels: Array.isArray(symLabels) ? symLabels : [],
+          parts_used: Array.isArray(estimate.parts_labels) ? estimate.parts_labels : [],
+          comment: String(comment || '').trim(),
+          photo_data: orderPhoto || null,
+          payment_method: String(paymentMethod || 'Payme'),
+          total_price: safeTotal,
+          discount_amount: safeDiscount,
+          breakdown: Array.isArray(estimate.breakdown) ? estimate.breakdown : [],
+          is_out_of_city: Boolean(estimate.is_out_of_city),
+          tow_distance_km: Number(estimate.tow_distance_km) || 0,
+          eta_min: safeEta,
+          initial_eta_min: safeEta,
+          initial_distance_km: safeDist,
+          remaining_distance_km: safeDist,
+          route_points: Array.isArray(routePoints) ? routePoints : [],
+          remaining_route_points: Array.isArray(routePoints) ? routePoints : [],
         })
         .select('*')
         .single();
 
       if (error) throw error;
       const created = data as RAOrder;
-      setOrders((prev) => [created, ...prev]);
+      setOrders((prev) => (prev.some((o) => o.id === created.id) ? prev : [created, ...prev]));
       setTrackedOrderId(created.id);
       setDriverScreen('tracking');
 
@@ -652,8 +664,12 @@ export default function RoadAssistApp() {
         );
       }
       showToast(isScheduledBooking ? 'Запись создана! Можно свернуть и оформить другой заказ' : 'Ищем ближайшего мастера...');
-    } catch {
-      showToast('Не удалось создать заказ');
+    } catch (err: unknown) {
+      const detail =
+        err && typeof err === 'object' && 'message' in err
+          ? String((err as { message?: string }).message || '')
+          : '';
+      showToast(detail ? `Ошибка заказа: ${detail.slice(0, 70)}` : 'Не удалось создать заказ');
     } finally {
       setSubmittingOrder(false);
     }
@@ -898,15 +914,30 @@ export default function RoadAssistApp() {
     });
   };
 
-  const handleStartCall = useCallback((mode: 'audio' | 'video', targetUserId: string, targetName: string) => {
-    setDrawerOpen(false);
-    setOutgoingCall({
-      mode,
-      targetUserId,
-      targetName,
-      callId: `call-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    });
-  }, []);
+  const handleStartCall = useCallback(
+    (mode: 'audio' | 'video', targetUserId: string, targetName: string) => {
+      setDrawerOpen(false);
+      // Look up phone for optional carrier fallback button if 4G CGNAT blocks P2P
+      const matchedProvider = providers.find((p) => p.id === targetUserId);
+      const matchedOrder = orders.find(
+        (o) => o.driver_id === targetUserId || o.master_id === targetUserId
+      );
+      const targetPhone =
+        matchedProvider?.phone ||
+        (matchedOrder?.driver_id === targetUserId
+          ? matchedOrder.customer_phone
+          : matchedOrder?.provider_snapshot?.phone) ||
+        '';
+      setOutgoingCall({
+        mode,
+        targetUserId,
+        targetName,
+        targetPhone,
+        callId: `call-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      });
+    },
+    [providers, orders]
+  );
 
   const handleClearOutgoingCall = useCallback(() => {
     setOutgoingCall(null);

@@ -14,8 +14,11 @@ function resolveAppUrl(req: NextRequest): string {
   return `${proto}://${host}`;
 }
 
+const APP_VERSION = '3.6';
+
 async function sendTelegramMessage(chatId: number, text: string, appUrl: string) {
   if (!BOT_TOKEN) return;
+  const webAppUrl = appUrl.includes('?') ? appUrl : `${appUrl}/?v=${APP_VERSION}`;
   await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -27,8 +30,8 @@ async function sendTelegramMessage(chatId: number, text: string, appUrl: string)
         inline_keyboard: [
           [
             {
-              text: 'Открыть RoadAssist Tashkent',
-              web_app: { url: appUrl },
+              text: 'Открыть AvtoYordam Tashkent',
+              web_app: { url: webAppUrl },
             },
           ],
         ],
